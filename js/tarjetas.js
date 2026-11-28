@@ -61,8 +61,8 @@
     <div style="overflow-y:auto;flex:1;min-height:120px;border:0.5px solid var(--border);border-radius:var(--radius)">
       <table style="width:100%;font-size:12px">
         <thead><tr style="position:sticky;top:0;background:var(--bg2);z-index:1">
-          <th>Term.</th><th>Titular</th><th>Adicional (compra)</th><th>Producto</th><th>Banco</th>
-          <th style="text-align:center">Corte</th><th style="text-align:center">Pago</th><th></th>
+          <th data-tj-sort="terminacion" onclick="window._tjOrdenar('terminacion')" style="cursor:pointer;user-select:none">Term.<span class="tj-arrow"></span></th><th data-tj-sort="titular" onclick="window._tjOrdenar('titular')" style="cursor:pointer;user-select:none">Titular<span class="tj-arrow"></span></th><th data-tj-sort="adicional" onclick="window._tjOrdenar('adicional')" style="cursor:pointer;user-select:none">Adicional (compra)<span class="tj-arrow"></span></th><th data-tj-sort="producto" onclick="window._tjOrdenar('producto')" style="cursor:pointer;user-select:none">Producto<span class="tj-arrow"></span></th><th data-tj-sort="banco" onclick="window._tjOrdenar('banco')" style="cursor:pointer;user-select:none">Banco<span class="tj-arrow"></span></th>
+          <th data-tj-sort="dia_corte" onclick="window._tjOrdenar('dia_corte')" style="cursor:pointer;user-select:none;text-align:center">Corte<span class="tj-arrow"></span></th><th data-tj-sort="dia_pago" onclick="window._tjOrdenar('dia_pago')" style="cursor:pointer;user-select:none;text-align:center">Pago<span class="tj-arrow"></span></th><th></th>
         </tr></thead>
         <tbody id="tj-tbody"></tbody>
       </table>
@@ -102,6 +102,26 @@
 
   const quienCompra = t => t.adicional || t.titular
 
+  // Orden de la tabla: clic en un título ordena por esa columna, otro clic invierte.
+  // Sin orden elegido queda como viene (banco, titular, terminación).
+  let orden = { campo: null, asc: true }
+  window._tjOrdenar = (campo) => {
+    orden = orden.campo === campo ? { campo, asc: !orden.asc } : { campo, asc: true }
+    window._tjFiltrar()
+  }
+  function ordenar(lista) {
+    if (!orden.campo) return lista
+    const c = orden.campo, dir = orden.asc ? 1 : -1
+    const num = c === 'dia_corte' || c === 'dia_pago'
+    // En Adicional, las que no tienen (las usa el titular) van al final en ascendente
+    const val = t => num ? (t[c] || 0) : String((c === 'adicional' ? t.adicional || '~' : t[c]) || '')
+    return [...lista].sort((a, b) => {
+      const A = val(a), B = val(b)
+      const r = num ? A - B : A.localeCompare(B, 'es')
+      return r ? r * dir : a.terminacion.localeCompare(b.terminacion)
+    })
+  }
+
   window._tjFiltrar = () => {
     const raw = (document.getElementById('tj-buscar')?.value || '').trim()
     const digitos = raw.replace(/\D/g, '')
@@ -135,6 +155,13 @@
     } else res.innerHTML = ''
 
     const edita = puedeEditar()
+    // Si se buscó por número, las que terminan exacto siguen arriba aunque haya orden
+    lista = soloNumero && digitos ? ordenar(lista.filter(t => t.terminacion.endsWith(digitos.slice(-4)))).concat(ordenar(lista.filter(t => !t.terminacion.endsWith(digitos.slice(-4))))) : ordenar(lista)
+    document.querySelectorAll('[data-tj-sort]').forEach(th => {
+      const sp = th.querySelector('.tj-arrow')
+      sp.textContent = th.getAttribute('data-tj-sort') === orden.campo ? (orden.asc ? ' ▲' : ' ▼') : ''
+      sp.style.color = 'var(--gold)'
+    })
     document.getElementById('tj-tbody').innerHTML = lista.length ? lista.map(t => `
       <tr style="${t.activa === false ? 'opacity:0.5' : ''}">
         <td style="font-family:var(--mono);color:var(--gold)">${esc(t.terminacion)}</td>
