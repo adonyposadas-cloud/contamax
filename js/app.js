@@ -3324,30 +3324,24 @@ window.editorPartidaAbierto = () => !!document.getElementById('tbody-lineas')?.o
 // Pone el cargo de la tarjeta en el Haber de la cuenta de la tarjeta, sin monto, y
 // deja escrita la descripción ("CARGO TARJETA 6233 COMPRO JIMENA POSADAS") para que
 // el auxiliar la complete. Usa la primera línea vacía si la hay.
+// La frase va SOLO en esa línea: se enciende "descripción individual" sin copiar la
+// general a las demás (toggleDescIndividual sí la copiaría y ensuciaba las otras).
 window.agregarLineaTarjeta = (codigo, descripcion) => {
   const cta = cuentasDetalle.find(c => c.codigo === codigo)
   if (!cta) { toast('No existe la cuenta ' + codigo + ' en el catálogo', 'error'); return false }
-  const desc = String(descripcion || '').toUpperCase()
+  const desc = String(descripcion || '').toUpperCase().trim() + ' '
   const datos = { cuenta_id: cta.id, cuenta_codigo: cta.codigo, cuenta_nombre: cta.nombre, tipo: 'credito', centro_costo_id: '', descripcion: desc }
   let l = partidaLineas.find(x => !x.cuenta_codigo && !x.monto)
   if (l) Object.assign(l, datos)
   else { l = { id: ++lineaCounter, monto: 0, aplica_fiscal: true, ...datos }; partidaLineas.unshift(l) }
-  // La descripción general: si está vacía se escribe ahí; si ya tiene algo, se deja
-  // y la frase va en la línea (con descripción individual encendida para que se vea).
-  const dg = document.getElementById('pn-descripcion')
   const chk = document.getElementById('pn-desc-individual')
-  let foco = dg
-  if (dg && !dg.value.trim()) dg.value = desc + ' '
-  else if (chk && !chk.checked) { chk.checked = true; foco = null }
-  else foco = null
+  if (chk) chk.checked = true
   renderLineas()
   calcTotales()
+  // El cursor queda al final de la descripción de la línea, para seguir escribiendo
   setTimeout(() => {
-    if (foco) { foco.focus(); foco.setSelectionRange(foco.value.length, foco.value.length) }
-    else {
-      const inp = document.querySelector(`[data-lid="${l.id}"]`)?.closest('tr')?.querySelectorAll('input[inputmode="decimal"]')
-      inp?.[1]?.focus()
-    }
+    const inp = document.querySelector(`[data-lid="${l.id}"]`)?.closest('tr')?.nextElementSibling?.querySelector('input')
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length) }
   }, 60)
   return true
 }

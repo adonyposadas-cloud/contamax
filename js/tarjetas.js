@@ -182,7 +182,15 @@
   // ── Crear la línea en la partida ──
   // Cada tarjeta guarda la cuenta por pagar de su titular (210701-…). La primera vez
   // se elige de la lista y se puede guardar para todas las tarjetas del mismo titular.
-  const descTarjeta = t => `CARGO TARJETA ${t.terminacion} COMPRO ${quienCompra(t)}`
+  // Un nombre y un apellido: "ADONY FABRICIO, POSADAS AGUILAR" → "ADONY POSADAS".
+  // El cuadro escribe NOMBRES, APELLIDOS (o NOMBRE/APELLIDOS); sin separador
+  // ("JIMENA POSADAS", "TECNIMAX S DE R L") queda tal cual.
+  const nombreCorto = (n) => {
+    const p = String(n || '').split(/\s*[,\/]\s*/)
+    if (p.length < 2) return String(n || '').trim()
+    return [p[0].split(/\s+/)[0], p[1].split(/\s+/)[0]].filter(Boolean).join(' ')
+  }
+  const descTarjeta = t => `CARGO TARJETA ${t.terminacion} COMPRO ${nombreCorto(quienCompra(t))}`
 
   window._tjCrearLinea = (id) => {
     const t = tarjetas.find(x => x.id === id)
