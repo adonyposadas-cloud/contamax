@@ -3329,7 +3329,10 @@ window.editorPartidaAbierto = () => !!document.getElementById('tbody-lineas')?.o
 window.agregarLineaTarjeta = (codigo, descripcion) => {
   const cta = cuentasDetalle.find(c => c.codigo === codigo)
   if (!cta) { toast('No existe la cuenta ' + codigo + ' en el catálogo', 'error'); return false }
-  const desc = String(descripcion || '').toUpperCase().trim() + ' '
+  // Si la partida ya tiene descripción general, se le pega al final: CARGO TARJETA 6233
+  // COMPRO JIMENA POSADAS · COMPRA DE GASOLINA
+  const general = (document.getElementById('pn-descripcion')?.value || '').trim()
+  const desc = [String(descripcion || '').trim(), general].filter(Boolean).join(' · ').toUpperCase() + ' '
   const datos = { cuenta_id: cta.id, cuenta_codigo: cta.codigo, cuenta_nombre: cta.nombre, tipo: 'credito', centro_costo_id: '', descripcion: desc }
   let l = partidaLineas.find(x => !x.cuenta_codigo && !x.monto)
   if (l) Object.assign(l, datos)
