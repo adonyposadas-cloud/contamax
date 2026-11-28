@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v204-tarjetas-orden'
+const CACHE_NAME = 'contamax-v205-tarjeta-linea'
 
 self.addEventListener('install', e => {
   self.skipWaiting()

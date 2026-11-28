@@ -106,5 +106,9 @@ on conflict do nothing;
 
 commit;
 
+-- ── Cuenta por pagar de cada tarjeta (210701-… TARJETA DE CREDITO …) ──
+-- La llena la pantalla la primera vez que se crea una línea con esa tarjeta.
+alter table public.tarjetas_credito add column if not exists cuenta_codigo text;
+
 -- Comprobación: deben salir 41 (o más, si ya se agregaron otras desde la pantalla)
 select count(*) as tarjetas from public.tarjetas_credito;

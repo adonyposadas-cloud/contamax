@@ -149,7 +149,8 @@
           <div><div style="font-size:10px;color:var(--text3);text-transform:uppercase">Compró</div><div style="font-weight:600;color:var(--green)">${esc(quienCompra(t))}</div></div>
           <div style="font-size:12px;color:var(--text2)">${esc(t.producto || '')} · ${esc(t.banco || '')}${t.dia_corte ? ` · corte ${t.dia_corte}` : ''}${t.dia_pago ? ` · pago ${t.dia_pago}` : ''}</div>
           ${t.activa === false ? '<span class="badge badge-red">Inactiva</span>' : ''}
-        </div>`).join('')
+          ${window.editorPartidaAbierto?.() ? `<button class="btn btn-gold" style="margin-left:auto;padding:6px 12px;font-size:12px" onclick="window._tjCrearLinea('${t.id}')" title="Agrega la línea de la tarjeta del titular en el Haber, con la descripción">+ Crear línea${t.cuenta_codigo ? ' · ' + esc(t.cuenta_codigo) : ''}</button>` : ''}
+        </div>`).join('') + '<div id="tj-elegir-cuenta"></div>'
     } else if (soloNumero && digitos.length === 4) {
       res.innerHTML = `<div style="padding:10px 14px;background:var(--bg3);border-radius:var(--radius);color:var(--red);font-size:13px">No hay ninguna tarjeta que termine en ${esc(digitos)}.${puedeEditar() ? ` <a href="#" onclick="event.preventDefault();window._tjNueva('${esc(digitos)}')" style="color:var(--gold)">Agregarla</a>` : ''}</div>`
     } else res.innerHTML = ''
@@ -176,6 +177,52 @@
           <button class="btn btn-ghost" style="padding:2px 8px;font-size:11px;color:var(--red)" onclick="window._tjBorrar('${t.id}')">✕</button>` : ''}</td>
       </tr>`).join('')
       : '<tr><td colspan="8" style="padding:20px;text-align:center;color:var(--text3)">Sin resultados</td></tr>'
+  }
+
+  // ── Crear la línea en la partida ──
+  // Cada tarjeta guarda la cuenta por pagar de su titular (210701-…). La primera vez
+  // se elige de la lista y se puede guardar para todas las tarjetas del mismo titular.
+  const descTarjeta = t => `CARGO TARJETA ${t.terminacion} COMPRO ${quienCompra(t)}`
+
+  window._tjCrearLinea = (id) => {
+    const t = tarjetas.find(x => x.id === id)
+    if (!t) return
+    if (t.cuenta_codigo && window.cuentasTarjetaCredito().some(c => c.codigo === t.cuenta_codigo)) return crear(t, t.cuenta_codigo)
+    const ctas = window.cuentasTarjetaCredito()
+    const box = document.getElementById('tj-elegir-cuenta')
+    if (!ctas.length) { toast('No hay cuentas "TARJETA DE CREDITO" en el catálogo', 'error'); return }
+    const mismoTitular = tarjetas.filter(x => x.titular === t.titular).length
+    box.innerHTML = `
+      <div style="background:var(--bg3);border:0.5px solid var(--border);border-radius:var(--radius);padding:10px 14px;margin-top:6px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <span style="font-size:12px">¿A qué cuenta va la tarjeta de <b>${esc(t.titular)}</b>?</span>
+        <select id="tj-cta-sel" style="min-width:300px">
+          <option value="">Elegí la cuenta…</option>
+          ${ctas.map(c => `<option value="${esc(c.codigo)}">${esc(c.codigo)} ${esc(c.nombre)}</option>`).join('')}
+        </select>
+        ${mismoTitular > 1 ? `<label style="font-size:12px;display:flex;gap:4px;align-items:center"><input type="checkbox" id="tj-cta-todas" checked> Para las ${mismoTitular} tarjetas de este titular</label>` : ''}
+        <button class="btn btn-gold" style="padding:5px 12px;font-size:12px" onclick="window._tjGuardarCuenta('${t.id}')">Guardar y crear línea</button>
+      </div>`
+  }
+
+  window._tjGuardarCuenta = async (id) => {
+    const t = tarjetas.find(x => x.id === id)
+    const codigo = document.getElementById('tj-cta-sel')?.value
+    if (!t || !codigo) { toast('Elegí la cuenta', 'error'); return }
+    const todas = document.getElementById('tj-cta-todas')?.checked
+    if (puedeEditar()) {
+      const q = csb().from('tarjetas_credito').update({ cuenta_codigo: codigo, updated_at: new Date().toISOString() })
+      const { error } = todas ? await q.eq('titular', t.titular) : await q.eq('id', t.id)
+      if (error) toast('No se guardó la cuenta en la tarjeta: ' + error.message, 'error')
+      else tarjetas.forEach(x => { if (x.id === t.id || (todas && x.titular === t.titular)) x.cuenta_codigo = codigo })
+    }
+    crear(t, codigo)
+  }
+
+  function crear(t, codigo) {
+    if (window.agregarLineaTarjeta?.(codigo, descTarjeta(t))) {
+      window.closeModal?.('modal-tarjetas')
+      toast(`Línea ${codigo} agregada · completá la descripción y el monto`, 'success')
+    }
   }
 
   const campos = ['term', 'titular', 'adicional', 'producto', 'banco', 'corte', 'pago', 'notas']
