@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v207-tarjeta-desc-general'
+const CACHE_NAME = 'contamax-v208-timers-visto-por-bot'
 
 self.addEventListener('install', e => {
   self.skipWaiting()

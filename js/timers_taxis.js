@@ -100,7 +100,9 @@
       const desactivado = d.ciclo_activo === false
       // Conexión: los GSM se apagan con el carro, así que "fuera de línea ahora" no dice nada.
       // Importa cuándo se vio en línea por última vez (foto del bot cada 15 min, o lo que diga eWeLink).
-      const vistoAt = [d.visto_en_linea_at, d.ewelink_online_at].filter(Boolean).sort().pop() || null
+      // El bot solo programa (y cumple órdenes) con el dispositivo en línea: eso también cuenta como visto.
+      const vistoAt = [d.visto_en_linea_at, d.ewelink_online_at, p?.ultima_at, ultOrd?.estado === 'hecha' ? ultOrd.hecha_at : null]
+        .filter(Boolean).map(x => new Date(x).toISOString()).sort().pop() || null
       const desdeFoto = d.primera_foto_at || null
       const sinConexion = !d.online && (vistoAt ? Date.now() - new Date(vistoAt) > 3 * DIA
         : !!desdeFoto && Date.now() - new Date(desdeFoto) > DIA)
