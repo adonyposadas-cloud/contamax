@@ -6834,6 +6834,23 @@ window.procesarImport = async () => {
     if (!yonker_fiscal) alertas.push({ tipo: 'error', msg: 'Falta reporte: Yonker Tecnimax fiscal (Yonker Tecnimax en minúscula)' })
     if (!yonker_interno) alertas.push({ tipo: 'error', msg: 'Falta reporte: YONKER TECNIMAX interno (YONKER TECNIMAX en mayúscula)' })
 
+    // Lo que falta de forma de pago en las facturas contra lo aplicado de depósitos
+    // (+ saldo a favor usado). Se junta por reporte y se evalúa después del ciclo.
+    const f2d = (v) => v.toLocaleString('es-HN', { minimumFractionDigits: 2 })
+    const cuadreDepDe = (r) => {
+      const totalFact = r.facturas.reduce((a, f) => a + (f.total || 0), 0)
+      // Nombres reales del parser: efectivo, tarjeta y transferencia.
+      // El cheque no se captura hoy; si apareciera, saldría como diferencia.
+      const totalFormas = r.facturas.reduce((a, f) =>
+        a + (f.monto_efectivo || 0) + (f.monto_tarjeta || 0) + (f.monto_transferencia || 0), 0)
+      const falta = Math.round((totalFact - totalFormas) * 100) / 100
+      const usado = r.notasRes?.saldoUsado || 0
+      const apl = (r.depositos || []).filter(x => x.mov === 'aplicado')
+      const aplicado = Math.round((apl.reduce((a, x) => a + Math.abs(x.monto), 0) + usado) * 100) / 100
+      return { falta, aplicado, usado }
+    }
+    const cuadreDep = new Map()
+
     // Correlativos — usar todasFacturas (contado + crédito) para no marcar créditos como faltantes
     for (const r of reportes) {
       if (!r) continue
@@ -6857,28 +6874,44 @@ window.procesarImport = async () => {
         const dev = r.depositos.filter(x => x.mov === 'devuelto')
         alertas.push({ tipo: 'info', msg: `🏦 ${r.empresaRaw}: ${rec.length} recibido(s), ${apl.length} aplicado(s), ${dev.length} devuelto(s) · neto L. ${f2(r.netoPuente)}` })
 
-        // El monto aplicado tiene que ser exactamente lo que falta en las
-        // formas de pago de las facturas. Si no coincide, el reporte trae el
-        // dinero contado dos veces (o de menos) y la caja no va a cuadrar.
-        const totalFact = r.facturas.reduce((a, f) => a + (f.total || 0), 0)
-        // Nombres reales del parser: efectivo, tarjeta y transferencia.
-        // El cheque no se captura hoy; si apareciera, saldría como diferencia
-        // y la alerta de abajo lo delata en vez de pasar inadvertido.
-        const totalFormas = r.facturas.reduce((a, f) =>
-          a + (f.monto_efectivo || 0) + (f.monto_tarjeta || 0) + (f.monto_transferencia || 0), 0)
-        const falta = Math.round((totalFact - totalFormas) * 100) / 100
-        // Lo cobrado con saldo a favor (notas de crédito) tampoco trae forma de pago
-        const usado = r.notasRes?.saldoUsado || 0
-        const aplicado = Math.round((apl.reduce((a, x) => a + Math.abs(x.monto), 0) + usado) * 100) / 100
-        if (Math.abs(falta - aplicado) > 0.01) {
-          alertas.push({ tipo: 'warning', msg: `⚠️ ${r.empresaRaw}: a las facturas les faltan L. ${f2(falta)} de forma de pago, pero los depósitos aplicados${usado ? ' + saldo a favor usado' : ''} suman L. ${f2(aplicado)}. Diferencia L. ${f2(Math.round((falta - aplicado) * 100) / 100)} — revisar el reporte antes de aprobar.` })
-        } else if (aplicado > 0) {
-          alertas.push({ tipo: 'success', msg: `✅ ${r.empresaRaw}: los L. ${f2(aplicado)} aplicados${usado ? ' (incluye saldo a favor usado)' : ''} cuadran con lo que falta en las formas de pago` })
-        }
+        // El cuadre aplicado vs. forma de pago faltante se evalúa abajo, por empresa
+        cuadreDep.set(r, cuadreDepDe(r))
 
         const recargos = r.depositos.reduce((a, x) => a + (x.recargo || 0), 0)
         if (recargos > 0) {
           alertas.push({ tipo: 'warning', msg: `⚠️ ${r.empresaRaw}: hay L. ${f2(recargos)} de recargos por devolución que NO se están contabilizando. Registralos aparte como otros ingresos.` })
+        }
+      }
+    }
+
+    // ── Depósitos aplicados vs. lo que falta de forma de pago ──
+    // El monto aplicado tiene que ser exactamente lo que falta en las formas de
+    // pago. Se revisa por EMPRESA (interna + fiscal juntas): el cajero puede
+    // registrar el depósito en la interna y aplicarlo a una factura de la fiscal
+    // (o al revés). La partida junta los 4 reportes en la misma cuenta puente,
+    // así que si entre las dos cuadra no hay nada que corregir.
+    const cuadradoEnPar = new Set()
+    for (const par of [[yonker_interno, yonker_fiscal], [tecnimax_interno, tecnimax_fiscal]]) {
+      const rs = par.filter(Boolean)
+      const conDep = rs.filter(r => cuadreDep.has(r))
+      if (!conDep.length) continue
+      const malo = (c) => Math.abs(c.falta - c.aplicado) > 0.01
+      if (rs.length === 2 && conDep.some(r => malo(cuadreDep.get(r)))) {
+        const cs = rs.map(r => cuadreDep.get(r) || cuadreDepDe(r))
+        const F = cs.reduce((a, c) => a + c.falta, 0), A = cs.reduce((a, c) => a + c.aplicado, 0)
+        if (Math.abs(F - A) <= 0.01) {
+          rs.forEach(r => cuadradoEnPar.add(r))
+          const det = rs.map((r, i) => `${r.empresaRaw}: falta ${f2d(cs[i].falta)} / aplicado ${f2d(cs[i].aplicado)}`).join(' · ')
+          alertas.push({ tipo: 'success', msg: `✅ ${rs[0].empresaRaw} + ${rs[1].empresaRaw}: el depósito está en un reporte y la factura en el otro (interna/fiscal), pero entre los dos cuadran L. ${f2d(Math.round(A * 100) / 100)} (${det}). La partida los junta en la cuenta puente.` })
+          continue
+        }
+      }
+      for (const r of conDep) {
+        const { falta, aplicado, usado } = cuadreDep.get(r)
+        if (malo({ falta, aplicado })) {
+          alertas.push({ tipo: 'warning', msg: `⚠️ ${r.empresaRaw}: a las facturas les faltan L. ${f2d(falta)} de forma de pago, pero los depósitos aplicados${usado ? ' + saldo a favor usado' : ''} suman L. ${f2d(aplicado)}. Diferencia L. ${f2d(Math.round((falta - aplicado) * 100) / 100)} — revisar el reporte antes de aprobar.` })
+        } else if (aplicado > 0) {
+          alertas.push({ tipo: 'success', msg: `✅ ${r.empresaRaw}: los L. ${f2d(aplicado)} aplicados${usado ? ' (incluye saldo a favor usado)' : ''} cuadran con lo que falta en las formas de pago` })
         }
       }
     }
@@ -6891,7 +6924,8 @@ window.procesarImport = async () => {
       alertas.push({ tipo: 'info', msg: `🧾 ${r.empresaRaw}: ${r.notas.length} nota(s) de crédito por L. ${f2(n.total)} (a saldo a favor ${f2(n.aSaldo)} · reembolsado ${f2(n.reembEfectivo + n.reembTransf)}${n.reembTransf ? ' (' + f2(n.reembTransf) + ' por transferencia)' : ''} · recargo retenido ${f2(n.recargo)}${n.aCredito ? ' · rebajado del crédito ' + f2(n.aCredito) : ''}) · cobrado con saldo a favor L. ${f2(n.saldoUsado)}. Ya van en la partida.` })
       if (n.otro) alertas.push({ tipo: 'warning', msg: `⚠️ ${r.empresaRaw}: L. ${f2(n.otro)} en notas con destino desconocido — la partida trae una línea sin cuenta para elegirla.` })
       // Sin hoja de depósitos, la revisión de formas de pago se hace acá
-      if (!r.depositos?.length) {
+      // (salvo que ya cuadró junto con el otro reporte de la misma empresa)
+      if (!r.depositos?.length && !cuadradoEnPar.has(r)) {
         const totalFact = r.facturas.reduce((a, f) => a + (f.total || 0), 0)
         const totalFormas = r.facturas.reduce((a, f) => a + (f.monto_efectivo || 0) + (f.monto_tarjeta || 0) + (f.monto_transferencia || 0), 0)
         const falta = Math.round((totalFact - totalFormas) * 100) / 100
