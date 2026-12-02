@@ -354,6 +354,9 @@
           <div class="nav-item hidden" id="nav-mecanico" onclick="showView('mecanico','Checklist de inspección'); initMecanico()">
             <svg class="ico nav-svg" aria-hidden=true><use href=#i-tool></use></svg><span>Checklist</span>
           </div>
+          <div class="nav-item hidden" id="nav-ef-ihtt" onclick="showView('ef-ihtt','Estado físico IHTT'); initEfIhtt()">
+            <svg class="ico nav-svg" aria-hidden=true><use href=#i-truck></use></svg><span>Estado físico IHTT</span>
+          </div>
           <div class="nav-item hidden" id="nav-precios" onclick="showView('precios','Lista de precios · Catálogo'); initPrecios()">
             <svg class="ico nav-svg" aria-hidden=true><use href=#i-tag></use></svg><span>Precios</span>
           </div>
@@ -402,6 +405,8 @@
 
       <!-- CHECKLIST MECÁNICO (contenido inyectado por js/mecanico.js) -->
       <div class="view" id="view-mecanico"></div>
+      <!-- ESTADO FÍSICO IHTT EN LA TABLET (contenido inyectado por js/ef_ihtt.js) -->
+      <div class="view" id="view-ef-ihtt"></div>
       <div class="view" id="view-precios"></div>
       <div class="view" id="view-checklist-config"></div>
       <div class="view" id="view-comisiones-dash"></div>
@@ -3998,7 +4003,7 @@
 </div>
 
 <script src="js/foco.js?v=20261127a"></script>
-<script type="module" src="js/app.js?v=20261130a"></script>
+<script type="module" src="js/app.js?v=20261202a"></script>
 <script type="module" src="js/reportes.js?v=20261126a"></script>
 <script defer src="js/concilia_puente.js?v=20261126a"></script>
 <script defer src="js/gastos_huerfanos.js?v=20261127c"></script>
@@ -4038,6 +4043,8 @@
 <script defer src="js/comisiones_dash.js?v=20260921t"></script>
 <script defer src="js/cafeteria.js?v=20261127c"></script>
 <script defer src="js/prospectos.js?v=20261127c"></script>
+<script defer src="js/ef_ihtt_formularios.js?v=20261202a"></script>
+<script defer src="js/ef_ihtt.js?v=20261202a"></script>
 <script defer src="js/estados_fisicos.js?v=20261127a"></script>
 <script defer src="js/tarjetas.js?v=20261128d"></script>
 <script defer src="js/destinos.js?v=20260921t"></script>

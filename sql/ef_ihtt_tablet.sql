@@ -1,0 +1,139 @@
+-- ═══════════════════════════════════════════════════════════════
+--  ESTADO FÍSICO IHTT DESDE LA TABLET · Correr en Supabase de CONTAMAX.
+--  Va junto con js/ef_ihtt.js y js/ef_ihtt_formularios.js.
+--
+--  El mecánico llena la revisión en la tablet (mismo formulario que el portal
+--  del IHTT) y la envía aquí. El bot de la PC (C:\RPA_IHTT) la toma, la llena
+--  en el portal y se detiene antes de "Guardar": una persona revisa y guarda.
+--
+--  Estados:  enviada → en_portal → emitida   (o error / anulada)
+--  El bucket de fotos es PRIVADO: llevan placas y datos del propietario.
+-- ═══════════════════════════════════════════════════════════════
+begin;
+
+-- 1) Quién puede usar el módulo: mecánicos, jefe de pista y administración.
+create or replace function public.ef_puede() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from usuarios
+                  where auth_user_id = auth.uid()
+                    and coalesce(activo, true)
+                    and rol in ('super_admin', 'admin', 'mecanico', 'jefe_pista'));
+$$;
+revoke all on function public.ef_puede() from public, anon;
+grant execute on function public.ef_puede() to authenticated;
+
+-- 2) La revisión tal como la llenó el mecánico
+create table if not exists public.ef_revisiones (
+  -- Lo genera la tablet. Si la tablet reenvía después de perder la señal,
+  -- choca con la misma llave y no se duplica.
+  id                  uuid primary key,
+  placa               text not null check (length(trim(placa)) >= 6),
+  placa_norm          text generated always as (regexp_replace(upper(placa), '[^A-Z0-9]', '', 'g')) stored,
+  servicio_id         text not null check (servicio_id in ('TDS-01', 'TDS-02')),
+  formulario_id       text not null check (formulario_id ~ '^FRV-[0-9]{2}$'),
+  formulario          text,
+  -- marca/color/año/combustible/modelo/tipo/motor/vin/chasis/cilindraje/capacidad/
+  -- asientos/alto/ancho/largo/ejes/distancias: lo mismo que pide el portal
+  unidad              jsonb not null default '{}'::jsonb,
+  propietario_rtn     text,
+  propietario_nombre  text,
+  mecanico_identidad  text,          -- el mecánico registrado ante el IHTT
+  mecanico_nombre     text,
+  resultado           text not null check (resultado in ('APROBADA', 'RECHAZADA')),
+  observacion         text,
+  constancia          boolean not null default false,
+  checklist           jsonb not null default '[]'::jsonb,   -- [{id, valor}]
+  fotos               jsonb not null default '{}'::jsonb,   -- {"FOT-01": "ruta en el bucket"}
+  estado              text not null default 'enviada'
+                        check (estado in ('enviada', 'en_portal', 'emitida', 'anulada', 'error')),
+  revision_ihtt       text unique,   -- FTT03-xxxxx-2026 cuando ya se emitió
+  codigo_ihtt         text,          -- código cifrado que devuelve el portal al guardar (abre el PDF)
+  error_msg           text,
+  realizado_por       uuid references public.usuarios(id),   -- quién la hizo en la tablet
+  realizado_por_nombre text,
+  creada_en_tablet    timestamptz,
+  created_at          timestamptz not null default now(),
+  updated_at          timestamptz not null default now(),
+  emitida_at          timestamptz
+);
+create index if not exists ef_revisiones_placa_idx  on public.ef_revisiones (placa_norm, created_at desc);
+create index if not exists ef_revisiones_estado_idx on public.ef_revisiones (estado, created_at);
+
+create or replace function public.ef_revisiones_touch() returns trigger
+language plpgsql as $$ begin new.updated_at := now(); return new; end $$;
+drop trigger if exists ef_revisiones_touch on public.ef_revisiones;
+create trigger ef_revisiones_touch before update on public.ef_revisiones
+  for each row execute function public.ef_revisiones_touch();
+
+alter table public.ef_revisiones enable row level security;
+revoke all on public.ef_revisiones from anon;
+grant select, insert, update on public.ef_revisiones to authenticated;
+
+-- Ver: todos los del módulo (el mecánico necesita el historial de la placa).
+drop policy if exists ef_rev_select on public.ef_revisiones;
+create policy ef_rev_select on public.ef_revisiones for select to authenticated
+  using (ef_puede());
+
+-- Enviar: solo entra como 'enviada', sin número del IHTT, y a nombre de quien la envía.
+drop policy if exists ef_rev_insert on public.ef_revisiones;
+create policy ef_rev_insert on public.ef_revisiones for insert to authenticated
+  with check (ef_puede() and estado = 'enviada' and revision_ihtt is null
+              and realizado_por = (select id from usuarios where auth_user_id = auth.uid()));
+
+-- Corregir o anular: solo administración. El bot usa la service_role y no pasa por aquí.
+drop policy if exists ef_rev_update on public.ef_revisiones;
+create policy ef_rev_update on public.ef_revisiones for update to authenticated
+  using (_km_es_admin()) with check (_km_es_admin());
+
+-- 3) Prellenado: la última revisión de esa placa hecha en la tablet, y lo que
+--    sabemos de ella por el portal (estados_fisicos), aunque el mecánico no
+--    tenga permiso de ver esa tabla.
+create or replace function public.ef_ultimo_por_placa(p_placa text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_norm text := regexp_replace(upper(coalesce(p_placa, '')), '[^A-Z0-9]', '', 'g');
+  v_tab  jsonb;
+  v_ihtt jsonb;
+begin
+  if not ef_puede() then raise exception 'Sin permiso para estados físicos'; end if;
+  if length(v_norm) < 6 then return jsonb_build_object('tablet', null, 'ihtt', null); end if;
+
+  select to_jsonb(r) - 'fotos' - 'error_msg' into v_tab
+    from ef_revisiones r
+   where r.placa_norm = v_norm and r.estado <> 'anulada'
+   order by r.created_at desc limit 1;
+
+  select jsonb_build_object('revision', e.revision, 'tipo', e.tipo, 'servicio', e.servicio,
+                            'propietario', e.propietario, 'resultado', e.resultado,
+                            'fecha', e.fecha_subida, 'veces', count(*) over ())
+    into v_ihtt
+    from estados_fisicos e
+   where e.placa_norm = v_norm and e.categoria = 'estado_fisico' and not coalesce(e.descartado, false)
+   order by e.created_at desc limit 1;
+
+  return jsonb_build_object('tablet', v_tab, 'ihtt', v_ihtt);
+end $$;
+revoke all on function public.ef_ultimo_por_placa(text) from public, anon;
+grant execute on function public.ef_ultimo_por_placa(text) to authenticated;
+
+-- 4) Fotos: bucket privado, máximo 5 MB y solo JPG/PNG (lo mismo que acepta el portal).
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('estado-fisico-fotos', 'estado-fisico-fotos', false, 5242880, array['image/jpeg', 'image/png'])
+on conflict (id) do update
+  set public = false, file_size_limit = 5242880, allowed_mime_types = array['image/jpeg', 'image/png'];
+
+drop policy if exists eff_select on storage.objects;
+create policy eff_select on storage.objects for select to authenticated
+  using (bucket_id = 'estado-fisico-fotos' and ef_puede());
+
+-- La foto es evidencia: se sube, no se reemplaza ni se borra desde la tablet.
+drop policy if exists eff_insert on storage.objects;
+create policy eff_insert on storage.objects for insert to authenticated
+  with check (bucket_id = 'estado-fisico-fotos' and ef_puede());
+
+-- 5) El bot de la PC (C:\RPA_IHTT) entra con la service_role. En este proyecto la
+--    service_role NO tiene permisos por defecto en las tablas, así que se dan aquí:
+--    lee las pendientes y les cambia el estado (en_portal / emitida / error).
+grant select, update on public.ef_revisiones to service_role;
+
+commit;

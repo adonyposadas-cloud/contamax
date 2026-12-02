@@ -1,0 +1,552 @@
+/* ============================================================================
+ * CONTAMAX · ef_ihtt.js — Estado físico IHTT desde la tablet
+ * Requiere: sql/ef_ihtt_tablet.sql  y  js/ef_ihtt_formularios.js (window.EF_IHTT)
+ *
+ * FLUJO
+ *   1. El mecánico escribe la placa → se prellena con la última revisión de esa
+ *      placa (datos de la unidad, medidas, ejes, propietario). El checklist y las
+ *      fotos NO se prellenan: la inspección es de hoy.
+ *   2. Llena el MISMO formulario que pide el portal del IHTT para ese tipo
+ *      (mismos ítems, mismas opciones, mismas fotos, mismas validaciones), así el
+ *      bot nunca se topa con un campo que la tablet no pidió.
+ *   3. Enviar → primero se guarda EN LA TABLET (cola), después se sube. Si no hay
+ *      señal, queda en la cola y se reenvía sola al volver la conexión. El id lo
+ *      genera la tablet: reenviar nunca duplica.
+ *   4. En la PC, el bot (C:\RPA_IHTT) la llena en el portal y se detiene antes de
+ *      "Guardar".
+ * ========================================================================== */
+;(function () {
+  'use strict'
+  window.__efIhttBuild = '20261126a'
+
+  const sb = () => window._sb || window.sb
+  const $ = id => document.getElementById(id)
+  const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  const toast = (m, t) => (window.toast ? window.toast(m, t) : console.log(m))
+  const C = () => window.EF_IHTT
+  const BUCKET = 'estado-fisico-fotos'
+  const LS_MEC = 'ef_ihtt_mecanico'     // mecánico IHTT de la última revisión enviada desde esta tablet
+
+  let YO = null        // fila de usuarios
+  let R = null         // revisión en edición
+  let FOTOS = {}       // fotoId → { blob, url }
+  let VISTA = 'lista'
+
+  // ── IndexedDB: cola de envíos y borrador (con las fotos) ────────────────────
+  const DB_NAME = 'ef_ihtt', DB_VER = 1
+  function idb () {
+    return new Promise((ok, mal) => {
+      const q = indexedDB.open(DB_NAME, DB_VER)
+      q.onupgradeneeded = () => { q.result.createObjectStore('cola'); q.result.createObjectStore('borrador') }
+      q.onsuccess = () => ok(q.result)
+      q.onerror = () => mal(q.error)
+    })
+  }
+  async function idbOp (store, modo, fn) {
+    const db = await idb()
+    return new Promise((ok, mal) => {
+      const tx = db.transaction(store, modo)
+      const res = fn(tx.objectStore(store))
+      tx.oncomplete = () => ok(res && 'result' in res ? res.result : undefined)
+      tx.onerror = () => mal(tx.error)
+    })
+  }
+  const colaPut = (k, v) => idbOp('cola', 'readwrite', s => s.put(v, k))
+  const colaDel = k => idbOp('cola', 'readwrite', s => s.delete(k))
+  const colaTodo = () => idbOp('cola', 'readonly', s => s.getAll())
+  const borradorPut = v => idbOp('borrador', 'readwrite', s => s.put(v, 'actual'))
+  const borradorGet = () => idbOp('borrador', 'readonly', s => s.get('actual'))
+  const borradorDel = () => idbOp('borrador', 'readwrite', s => s.delete('actual'))
+
+  let _tGuardar = null
+  function guardarBorrador () {
+    clearTimeout(_tGuardar)
+    _tGuardar = setTimeout(() => {
+      if (!R) return
+      const fotos = {}
+      for (const [k, f] of Object.entries(FOTOS)) fotos[k] = f.blob
+      borradorPut({ R, fotos }).catch(e => console.warn('[ef] borrador', e))
+    }, 400)
+  }
+
+  // ── Helpers del catálogo ────────────────────────────────────────────────────
+  const form = () => (R && R.formulario_id ? C().formularios[R.formulario_id] : null)
+  const esCarga = () => R && R.servicio_id === 'TDS-01'
+  const esBusInt = () => R && R.formulario_id === 'FRV-02'
+  const llevaEjes = () => esCarga() || esBusInt()
+  const nEjes = () => { const e = C().ejes.find(x => x[0] === R.unidad.ejes_id); return e ? e[1] : 0 }
+  const buscarPar = (lista, texto) => {
+    const t = String(texto || '').trim().toUpperCase()
+    return t ? lista.find(p => p[1].toUpperCase() === t) : null
+  }
+  const lblCapacidad = () => esCarga() ? 'Capacidad en KG' : (R.formulario_id === 'FRV-03' ? 'Capacidad en libras' : 'Capacidad de personas')
+  const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
+    : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16) }))
+
+  function nuevaRevision () {
+    let mec = {}
+    try { mec = JSON.parse(localStorage.getItem(LS_MEC) || '{}') } catch (e) {}
+    return {
+      id: uuid(), placa: '', servicio_id: '', formulario_id: '',
+      unidad: { marca: '', modelo: '', anio: '', tipo: '', color: '', combustible_id: '', motor: '', vin: '', chasis: '',
+        cilindraje: '', capacidad: '', asientos: '', alto: '', ancho: '', largo: '', ejes_id: '', distancias: {} },
+      propietario_rtn: '', propietario_nombre: '',
+      mecanico_identidad: mec.identidad || '', mecanico_nombre: mec.nombre || '',
+      resultado: '', observacion: '', constancia: false,
+      checklist: {}, historial: null, creada_en_tablet: new Date().toISOString()
+    }
+  }
+
+  // ── Vista ──────────────────────────────────────────────────────────────────
+  window.initEfIhtt = async function () {
+    const v = $('view-ef-ihtt')
+    if (!v) return
+    if (!C()) { v.innerHTML = '<div style="padding:30px">⚠️ Falta js/ef_ihtt_formularios.js</div>'; return }
+    v.innerHTML = `
+      <style>
+        .ef-wrap{max-width:760px;margin:0 auto;padding:0 4px 90px}
+        .ef-card{background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:10px}
+        .ef-h{font-size:11px;font-weight:800;letter-spacing:.08em;color:var(--gold);text-transform:uppercase;margin:20px 0 8px}
+        .ef-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+        @media (max-width:560px){.ef-grid{grid-template-columns:1fr}}
+        .ef-f label{display:block;font-size:12px;color:var(--text2);margin-bottom:4px;font-weight:600}
+        .ef-f label.req::after{content:' *';color:var(--red-fg)}
+        .ef-in{width:100%;padding:12px;border-radius:8px;border:1px solid var(--border);background:var(--bg3);color:var(--text);font-size:16px}
+        .ef-in.bad{border-color:var(--red)}
+        .ef-big{font-size:24px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;font-family:var(--mono)}
+        .ef-seg{display:flex;gap:8px;flex-wrap:wrap}
+        .ef-seg button{flex:1;min-width:120px;padding:14px 8px;border-radius:10px;border:1.5px solid var(--border);background:var(--bg3);color:var(--text2);font-size:15px;font-weight:700;cursor:pointer}
+        .ef-seg button.on{background:var(--gold-bg);border-color:var(--gold);color:var(--on-gold)}
+        .ef-seg button.on.no{background:var(--red);border-color:var(--red);color:#fff}
+        .ef-cat{border:1px solid var(--border);border-radius:12px;margin-bottom:8px;background:var(--bg2);overflow:hidden}
+        .ef-cat.ok{border-color:var(--green-line)}
+        .ef-cat-h{display:flex;align-items:center;gap:10px;padding:14px;cursor:pointer}
+        .ef-cat-h b{flex:1;font-size:14px}
+        .ef-cnt{font-size:12px;font-weight:700;color:var(--text3);font-family:var(--mono)}
+        .ef-cat.ok .ef-cnt{color:var(--green-fg)}
+        .ef-cat-b{padding:0 12px 12px;display:none}
+        .ef-cat.open .ef-cat-b{display:block}
+        .ef-it{padding:10px 0;border-top:1px solid var(--border)}
+        .ef-it p{margin:0 0 8px;font-size:14px;line-height:1.35}
+        .ef-it .ef-seg button{min-width:0;padding:11px 4px;font-size:14px}
+        .ef-it .ef-seg button.on.v2{background:var(--red);border-color:var(--red);color:#fff}
+        .ef-it .ef-seg button.on.v3{background:var(--neutral-soft);border-color:var(--text3);color:var(--text)}
+        .ef-foto{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--border)}
+        .ef-foto:first-child{border-top:0}
+        .ef-foto img{width:72px;height:72px;object-fit:cover;border-radius:8px;border:1px solid var(--border)}
+        .ef-foto .ph{width:72px;height:72px;border-radius:8px;border:1.5px dashed var(--border2);display:flex;align-items:center;justify-content:center;font-size:26px}
+        .ef-foto span{flex:1;font-weight:600}
+        .ef-bar{position:fixed;left:0;right:0;bottom:0;z-index:20;background:var(--bg);border-top:1px solid var(--border);padding:10px 14px;display:flex;gap:10px;align-items:center}
+        .ef-bar .msg{flex:1;font-size:13px;color:var(--text2)}
+        .ef-hist{border-left:3px solid var(--blue);background:var(--blue-soft);padding:10px 12px;border-radius:8px;font-size:13px;margin-top:10px;line-height:1.5}
+        .ef-row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+        .ef-badge{font-size:11px;font-weight:800;padding:3px 8px;border-radius:999px;white-space:nowrap}
+        .ef-b-enviada{background:var(--blue-soft);color:var(--blue-fg)} .ef-b-en_portal{background:var(--amber-soft);color:var(--amber-fg)}
+        .ef-b-emitida{background:var(--green-soft);color:var(--green-fg)} .ef-b-error{background:var(--red-soft);color:var(--red-fg)}
+        .ef-b-anulada,.ef-b-cola{background:var(--neutral-soft);color:var(--text2)}
+        .ef-err{color:var(--red-fg);font-size:13px;line-height:1.6;white-space:pre-line}
+      </style>
+      <div class="ef-wrap" id="ef-root"><div style="text-align:center;padding:40px;color:var(--text3)">Cargando…</div></div>`
+    try { await cargarYo() } catch (e) { $('ef-root').innerHTML = `<div class="ef-card">⚠️ ${esc(e.message)}</div>`; return }
+    const b = await borradorGet().catch(() => null)
+    if (b && b.R && b.R.placa) {
+      R = b.R; FOTOS = {}
+      for (const [k, blob] of Object.entries(b.fotos || {})) FOTOS[k] = { blob, url: URL.createObjectURL(blob) }
+      VISTA = 'form'; renderForm()
+      toast('Seguís con la revisión de ' + R.placa)
+    } else {
+      VISTA = 'lista'; renderLista()
+    }
+    procesarCola()
+  }
+
+  async function cargarYo () {
+    const { data: { user } } = await sb().auth.getUser()
+    if (!user) throw new Error('Sesión no iniciada')
+    if (YO && YO._auth === user.id) return YO
+    const { data, error } = await sb().from('usuarios').select('id, nombre, rol').eq('auth_user_id', user.id).single()
+    if (error || !data) throw new Error('Tu usuario no está registrado en el sistema')
+    YO = Object.assign(data, { _auth: user.id })
+    return YO
+  }
+
+  // ── LISTA ──────────────────────────────────────────────────────────────────
+  async function renderLista () {
+    const root = $('ef-root'); if (!root) return
+    const cola = await colaTodo().catch(() => [])
+    root.innerHTML = `
+      <button class="btn btn-gold" style="width:100%;padding:18px;font-size:17px;margin:6px 0 4px" data-act="nueva">＋ Nuevo estado físico</button>
+      ${cola.length ? `<div class="ef-h">En la tablet, falta enviar (${cola.length})</div>
+        ${cola.map(c => `<div class="ef-card ef-row"><div><b class="ef-big" style="font-size:17px">${esc(c.row.placa)}</b><br>
+          <small style="color:var(--text3)">${esc(c.row.formulario)}</small>${c.error ? `<div class="ef-err">${esc(c.error)}</div>` : ''}</div>
+          <span class="ef-badge ef-b-cola">sin enviar</span></div>`).join('')}
+        <button class="btn btn-ghost" style="width:100%" data-act="reintentar">↻ Reintentar envío</button>` : ''}
+      <div class="ef-h">Últimas enviadas</div>
+      <div id="ef-recientes"><div style="color:var(--text3);padding:10px">Cargando…</div></div>`
+    const { data, error } = await sb().from('ef_revisiones')
+      .select('id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, created_at')
+      .order('created_at', { ascending: false }).limit(30)
+    const box = $('ef-recientes'); if (!box) return
+    if (error) { box.innerHTML = `<div class="ef-card">⚠️ ${esc(error.message)}</div>`; return }
+    if (!data.length) { box.innerHTML = '<div class="ef-card" style="color:var(--text3)">Todavía no hay revisiones enviadas desde la tablet.</div>'; return }
+    const LBL = { enviada: 'por llenar en portal', en_portal: 'en el portal', emitida: 'emitida', error: 'con error', anulada: 'anulada' }
+    box.innerHTML = data.map(r => `
+      <div class="ef-card ef-row"><div>
+        <b class="ef-big" style="font-size:17px">${esc(r.placa)}</b> <small style="color:var(--text3)">${esc(r.resultado)}</small><br>
+        <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · ${new Date(r.created_at).toLocaleString('es-HN', { dateStyle: 'short', timeStyle: 'short' })}</small>
+        ${r.revision_ihtt ? `<div style="font-family:var(--mono);font-size:13px;margin-top:3px">${esc(r.revision_ihtt)}</div>` : ''}
+        ${r.estado === 'error' && r.error_msg ? `<div class="ef-err">${esc(r.error_msg)}</div>` : ''}
+      </div><span class="ef-badge ef-b-${esc(r.estado)}">${esc(LBL[r.estado] || r.estado)}</span></div>`).join('')
+  }
+
+  // ── FORMULARIO ─────────────────────────────────────────────────────────────
+  const campo = (path, lbl, req, extra = '') => {
+    const v = path.split('.').reduce((o, k) => (o || {})[k], R)
+    return `<div class="ef-f"><label class="${req ? 'req' : ''}">${lbl}</label>
+      <input class="ef-in" data-f="${path}" value="${esc(v)}" ${extra}></div>`
+  }
+  const seg = (path, opciones, valor) => `<div class="ef-seg">${opciones.map(([v, l, cls]) =>
+    `<button type="button" class="${String(valor) === String(v) ? 'on ' + (cls || '') : ''}" data-act="seg" data-f="${path}" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div>`
+
+  function renderForm () {
+    const root = $('ef-root'); if (!root || !R) return
+    const c = C(), f = form()
+    const forms = R.servicio_id ? c.orden.filter(id => c.formularios[id].s === R.servicio_id) : []
+    root.innerHTML = `
+      <div class="ef-row" style="margin:4px 0 6px">
+        <button class="btn btn-ghost" data-act="salir">← Lista</button>
+        <button class="btn btn-ghost" data-act="descartar" style="color:var(--red-fg)">Descartar</button>
+      </div>
+
+      <div class="ef-h">1 · Placa y tipo de revisión</div>
+      <div class="ef-card">
+        <div class="ef-f"><label class="req">Placa</label>
+          <div style="display:flex;gap:8px"><input class="ef-in ef-big" data-f="placa" value="${esc(R.placa)}" maxlength="8" autocapitalize="characters" autocomplete="off" placeholder="ABC1234">
+          <button class="btn btn-gold" data-act="buscar" style="white-space:nowrap">Buscar historial</button></div></div>
+        <div id="ef-hist">${renderHist()}</div>
+        <div class="ef-f" style="margin-top:12px"><label class="req">Tipo de servicio</label>
+          ${seg('servicio_id', c.servicios.map(s => [s[0], s[1]]), R.servicio_id)}</div>
+        ${R.servicio_id ? `<div class="ef-f" style="margin-top:12px"><label class="req">Tipo de formulario</label>
+          <select class="ef-in" data-f="formulario_id"><option value="">Seleccione formulario</option>
+          ${forms.map(id => `<option value="${id}" ${id === R.formulario_id ? 'selected' : ''}>${esc(c.formularios[id].d)}</option>`).join('')}</select></div>` : ''}
+      </div>
+
+      ${f ? renderUnidad() + renderChecklist() + renderFotos() + renderResultado() : ''}
+      <div class="ef-bar"><div class="msg" id="ef-prog"></div>
+        <button class="btn btn-gold" data-act="enviar" style="padding:14px 22px;font-size:16px" ${f ? '' : 'disabled'}>Enviar</button></div>`
+    actualizarProgreso()
+  }
+
+  function renderHist () {
+    const h = R.historial; if (!h) return ''
+    const partes = []
+    if (h.tablet) partes.push(`Última en tablet: <b>${esc(h.tablet.formulario)}</b> · ${new Date(h.tablet.created_at).toLocaleDateString('es-HN')}${h.tablet.revision_ihtt ? ' · ' + esc(h.tablet.revision_ihtt) : ''}`)
+    if (h.ihtt) partes.push(`En el IHTT: <b>${esc(h.ihtt.revision)}</b> · ${esc(h.ihtt.tipo)} · ${esc(h.ihtt.fecha || '')} · ${h.ihtt.veces} revisión(es) nuestras`)
+    if (!partes.length) return '<div class="ef-hist">Placa nueva para nosotros: no hay revisiones anteriores.</div>'
+    return `<div class="ef-hist">${partes.join('<br>')}<br><small>${h.tablet ? 'Se prellenaron los datos y medidas de la última vez. Revisalos.' : 'Se prellenó el tipo y el propietario.'}</small></div>`
+  }
+
+  function renderUnidad () {
+    const c = C(), u = R.unidad
+    const ejes = llevaEjes() ? `
+      <div class="ef-f"><label class="req">Ejes</label>
+        <select class="ef-in" data-f="unidad.ejes_id" data-rerender="1"><option value="">Seleccione</option>
+        ${c.ejes.map(e => `<option value="${e[0]}" ${e[0] === u.ejes_id ? 'selected' : ''}>${e[1]}</option>`).join('')}</select></div>` : ''
+    const dist = llevaEjes() && nEjes() > 1 ? `
+      <div class="ef-f" style="grid-column:1/-1"><label>Distancia entre ejes (m)</label><div class="ef-grid">
+      ${Array.from({ length: nEjes() - 1 }, (_, i) => i + 2).map(n => campo(`unidad.distancias.${n}`, `Ejes ${n - 1}-${n}`, true, 'inputmode="decimal"')).join('')}
+      </div></div>` : ''
+    return `
+      <div class="ef-h">2 · Datos de la unidad</div>
+      <div class="ef-card"><div class="ef-grid">
+        <div class="ef-f"><label class="req">Marca</label><input class="ef-in" data-f="unidad.marca" list="ef-dl-marcas" value="${esc(u.marca)}" autocapitalize="characters"></div>
+        ${campo('unidad.modelo', 'Modelo', true)}
+        <div class="ef-f"><label class="req">Año</label><select class="ef-in" data-f="unidad.anio"><option value="">Seleccione</option>
+          ${c.anios.map(a => `<option ${String(a) === String(u.anio) ? 'selected' : ''}>${a}</option>`).join('')}</select></div>
+        ${campo('unidad.tipo', 'Tipo (ej. CAMION FURGON)', true)}
+        <div class="ef-f"><label class="req">Color</label><input class="ef-in" data-f="unidad.color" list="ef-dl-colores" value="${esc(u.color)}" autocapitalize="characters"></div>
+        <div class="ef-f"><label class="req">Combustible</label><select class="ef-in" data-f="unidad.combustible_id"><option value="">Seleccione</option>
+          ${c.combustibles.map(x => `<option value="${x[0]}" ${x[0] === u.combustible_id ? 'selected' : ''}>${esc(x[1])}</option>`).join('')}</select></div>
+        ${campo('unidad.motor', 'Motor', true)}
+        ${campo('unidad.vin', 'VIN', true)}
+        ${campo('unidad.chasis', 'Chasis', true)}
+        ${campo('unidad.cilindraje', 'Cilindraje', true, 'inputmode="numeric"')}
+        ${campo('unidad.capacidad', lblCapacidad(), true, 'inputmode="numeric"')}
+        ${esBusInt() ? campo('unidad.asientos', 'Número de asientos', true, 'inputmode="numeric"') : ''}
+        ${esCarga() ? campo('unidad.largo', 'Largo (m)', true, 'inputmode="decimal"') + campo('unidad.ancho', 'Ancho (m)', true, 'inputmode="decimal"') + campo('unidad.alto', 'Alto (m)', true, 'inputmode="decimal"') : ''}
+        ${ejes}${dist}
+      </div>
+      <datalist id="ef-dl-marcas">${c.marcas.map(m => `<option value="${esc(m[1])}">`).join('')}</datalist>
+      <datalist id="ef-dl-colores">${c.colores.map(m => `<option value="${esc(m[1])}">`).join('')}</datalist>
+      </div>
+      <div class="ef-h">3 · Propietario</div>
+      <div class="ef-card"><div class="ef-grid">
+        ${campo('propietario_rtn', 'RTN', true, 'inputmode="numeric" maxlength="14"')}
+        ${campo('propietario_nombre', 'Nombre', true, 'autocapitalize="characters"')}
+      </div></div>`
+  }
+
+  function renderChecklist () {
+    const f = form()
+    return `<div class="ef-h">4 · Revisión (${f.cats.reduce((n, c) => n + c.it.length, 0)} puntos)</div>
+      ${f.cats.map(cat => {
+        const hechos = cat.it.filter(i => R.checklist[i[0]] != null).length
+        return `<div class="ef-cat ${hechos === cat.it.length ? 'ok' : ''}" id="ef-cat-${cat.id}">
+          <div class="ef-cat-h" data-act="cat" data-cat="${cat.id}"><b>${esc(cat.d)}</b>
+            <span class="ef-cnt" id="ef-cnt-${cat.id}">${hechos}/${cat.it.length}</span></div>
+          <div class="ef-cat-b">
+            <button class="btn btn-ghost" style="width:100%;margin-bottom:4px" data-act="todo" data-cat="${cat.id}">✓ Todo “${esc(f.op[0][1])}” en esta sección</button>
+            ${cat.it.map(([id, d]) => `<div class="ef-it"><p>${esc(d)}</p>
+              <div class="ef-seg" data-item="${id}">${f.op.map(([v, l], k) =>
+                `<button type="button" class="${R.checklist[id] === v ? 'on v' + k : ''}" data-act="item" data-item="${id}" data-v="${v}" data-k="${k}">${esc(l)}</button>`).join('')}</div></div>`).join('')}
+          </div></div>`
+      }).join('')}`
+  }
+
+  function renderFotos () {
+    const f = form()
+    return `<div class="ef-h">5 · Fotografías (${f.fotos.length})</div>
+      <div class="ef-card">${f.fotos.map(([id, d], i) => `
+        <div class="ef-foto">
+          ${FOTOS[id] ? `<img src="${FOTOS[id].url}" alt="">` : '<div class="ph">📷</div>'}
+          <span>${i + 1}. ${esc(d)}</span>
+          <label class="btn ${FOTOS[id] ? 'btn-ghost' : 'btn-gold'}" style="cursor:pointer">${FOTOS[id] ? 'Cambiar' : 'Tomar'}
+            <input type="file" accept="image/*" capture="environment" data-foto="${id}" style="display:none"></label>
+        </div>`).join('')}</div>`
+  }
+
+  function renderResultado () {
+    const OBS = 'VEHICULO EN OPTIMAS CONDICIONES PARA USO. SE HACE REFERENCIA AL ARTICULO # 23 DE LA LEY IHTT'
+    return `<div class="ef-h">6 · Resultado</div>
+      <div class="ef-card">
+        <div class="ef-f"><label class="req">Resultado</label>${seg('resultado', [['APROBADA', 'Aprobada'], ['RECHAZADA', 'Rechazada', 'no']], R.resultado)}</div>
+        <div class="ef-f" style="margin-top:12px"><label>Observación</label>
+          <textarea class="ef-in" rows="3" data-f="observacion">${esc(R.observacion)}</textarea>
+          <button class="btn btn-ghost" style="margin-top:6px;font-size:12px" data-act="obs" data-v="${esc(OBS)}">Usar: “En óptimas condiciones… Art. 23”</button></div>
+        <label style="display:flex;gap:10px;align-items:center;margin-top:14px;font-size:15px">
+          <input type="checkbox" data-f="constancia" ${R.constancia ? 'checked' : ''} style="width:22px;height:22px"> ¿Necesita constancia de repotenciación?</label>
+        <div class="ef-grid" style="margin-top:12px">
+          ${campo('mecanico_identidad', 'Mecánico responsable (identidad IHTT)', true, 'inputmode="numeric" maxlength="13"')}
+          ${campo('mecanico_nombre', 'Nombre del mecánico responsable', true, 'autocapitalize="characters"')}
+        </div>
+        <small style="color:var(--text3)">El mecánico registrado ante el IHTT. Revisó: ${esc(YO.nombre)}.</small>
+      </div>`
+  }
+
+  // ── Validación: las mismas reglas del portal (Ingreso.js) ───────────────────
+  function faltantes () {
+    const out = [], u = R.unidad, f = form()
+    if (String(R.placa || '').trim().length < 6) out.push('Placa (mínimo 6 caracteres)')
+    if (!R.servicio_id) out.push('Tipo de servicio')
+    if (!f) { out.push('Tipo de formulario'); return out }
+    if (!buscarPar(C().marcas, u.marca)) out.push(u.marca ? `Marca “${u.marca}” no está en la lista del IHTT` : 'Marca')
+    if (!buscarPar(C().colores, u.color)) out.push(u.color ? `Color “${u.color}” no está en la lista del IHTT` : 'Color')
+    for (const [k, l] of [['modelo', 'Modelo'], ['anio', 'Año'], ['tipo', 'Tipo'], ['combustible_id', 'Combustible'], ['motor', 'Motor'],
+      ['vin', 'VIN'], ['chasis', 'Chasis'], ['cilindraje', 'Cilindraje'], ['capacidad', 'Capacidad']]) if (!String(u[k] || '').trim()) out.push(l)
+    for (const k of ['cilindraje', 'capacidad']) if (String(u[k] || '').trim() && !/^\d+$/.test(String(u[k]).trim())) out.push(`${k === 'capacidad' ? 'Capacidad' : 'Cilindraje'}: solo números enteros`)
+    if (esBusInt() && !String(u.asientos || '').trim()) out.push('Número de asientos')
+    if (esCarga()) for (const [k, l] of [['largo', 'Largo'], ['ancho', 'Ancho'], ['alto', 'Alto']]) if (!String(u[k] || '').trim()) out.push(l)
+    if (llevaEjes()) {
+      if (!u.ejes_id) out.push('Ejes')
+      for (let n = 2; n <= nEjes(); n++) if (!String((u.distancias || {})[n] || '').trim()) out.push(`Distancia entre ejes ${n - 1}-${n}`)
+    }
+    if (!String(R.propietario_rtn || '').trim()) out.push('RTN del propietario')
+    if (!String(R.propietario_nombre || '').trim()) out.push('Nombre del propietario')
+    const sin = f.cats.reduce((n, c) => n + c.it.filter(i => R.checklist[i[0]] == null).length, 0)
+    if (sin) out.push(`${sin} punto(s) de la revisión sin responder`)
+    const sinFoto = f.fotos.filter(([id]) => !FOTOS[id]).map(x => x[1])
+    if (sinFoto.length) out.push('Fotos: ' + sinFoto.join(', '))
+    if (!R.resultado) out.push('Resultado')
+    if (!String(R.mecanico_identidad || '').trim()) out.push('Identidad del mecánico responsable')
+    if (!String(R.mecanico_nombre || '').trim()) out.push('Nombre del mecánico responsable')
+    return out
+  }
+
+  function actualizarProgreso () {
+    const p = $('ef-prog'); if (!p || !R) return
+    const fl = faltantes()
+    p.innerHTML = fl.length ? `Falta: ${esc(fl[0])}${fl.length > 1 ? ` <b>+${fl.length - 1}</b>` : ''}` : '<span style="color:var(--green-fg);font-weight:700">✓ Lista para enviar</span>'
+  }
+
+  function setPath (path, val) {
+    const ks = path.split('.'); let o = R
+    for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]] = o[ks[i]] || {}
+    o[ks[ks.length - 1]] = val
+  }
+
+  // ── Prellenado por placa ────────────────────────────────────────────────────
+  async function buscarHistorial () {
+    const placa = String(R.placa || '').trim().toUpperCase()
+    if (placa.length < 6) { toast('Escribí la placa completa', 'error'); return }
+    const { data, error } = await sb().rpc('ef_ultimo_por_placa', { p_placa: placa })
+    if (error) { toast('No pude consultar el historial: ' + error.message, 'error'); return }
+    R.historial = data || {}
+    const t = data && data.tablet, ih = data && data.ihtt
+    if (t) {
+      R.servicio_id = t.servicio_id; R.formulario_id = t.formulario_id
+      R.unidad = Object.assign(nuevaRevision().unidad, t.unidad || {})
+      R.propietario_rtn = t.propietario_rtn || ''; R.propietario_nombre = t.propietario_nombre || ''
+    } else if (ih) {
+      const fid = C().orden.find(id => C().formularios[id].d === ih.tipo)
+      if (fid) { R.formulario_id = fid; R.servicio_id = C().formularios[fid].s }
+      if (!R.propietario_nombre) R.propietario_nombre = ih.propietario || ''
+    }
+    renderForm(); guardarBorrador()
+  }
+
+  // ── Fotos: se achican en la tablet (el portal acepta hasta 5 MB) ────────────
+  async function comprimir (file) {
+    const img = await new Promise((ok, mal) => {
+      const i = new Image(); i.onload = () => ok(i); i.onerror = () => mal(new Error('No pude leer la foto'))
+      i.src = URL.createObjectURL(file)
+    })
+    let lado = 1600, calidad = 0.82, blob = null
+    for (let intento = 0; intento < 5; intento++) {
+      const k = Math.min(1, lado / Math.max(img.naturalWidth, img.naturalHeight))
+      const cv = document.createElement('canvas')
+      cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k)
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height)
+      blob = await new Promise(ok => cv.toBlob(ok, 'image/jpeg', calidad))
+      if (blob && blob.size < 4.5 * 1024 * 1024) break
+      lado = Math.round(lado * 0.8); calidad -= 0.08
+    }
+    URL.revokeObjectURL(img.src)
+    if (!blob) throw new Error('No pude procesar la foto')
+    return blob
+  }
+
+  // ── Envío: cola en la tablet → Supabase ────────────────────────────────────
+  async function enviar () {
+    const fl = faltantes()
+    if (fl.length) { toast('Falta completar: ' + fl.slice(0, 3).join(' · ') + (fl.length > 3 ? ` (+${fl.length - 3})` : ''), 'error'); return }
+    const f = form(), u = R.unidad
+    const marca = buscarPar(C().marcas, u.marca), color = buscarPar(C().colores, u.color)
+    const comb = C().combustibles.find(x => x[0] === u.combustible_id)
+    const row = {
+      id: R.id, placa: R.placa.trim().toUpperCase(), servicio_id: R.servicio_id, formulario_id: R.formulario_id, formulario: f.d,
+      unidad: {
+        marca_id: marca[0], marca: marca[1], color_id: color[0], color: color[1], combustible_id: comb[0], combustible: comb[1],
+        modelo: u.modelo.trim(), anio: String(u.anio), tipo: u.tipo.trim(), motor: u.motor.trim(), vin: u.vin.trim(), chasis: u.chasis.trim(),
+        cilindraje: String(u.cilindraje).trim(), capacidad: String(u.capacidad).trim(),
+        asientos: esBusInt() ? String(u.asientos).trim() : '',
+        largo: esCarga() ? String(u.largo).trim() : '', ancho: esCarga() ? String(u.ancho).trim() : '', alto: esCarga() ? String(u.alto).trim() : '',
+        ejes_id: llevaEjes() ? u.ejes_id : '',
+        distancias: llevaEjes() ? Array.from({ length: Math.max(0, nEjes() - 1) }, (_, i) => ({ eje: i + 2, valor: String(u.distancias[i + 2]).trim() })) : []
+      },
+      propietario_rtn: R.propietario_rtn.trim(), propietario_nombre: R.propietario_nombre.trim().toUpperCase(),
+      mecanico_identidad: R.mecanico_identidad.trim(), mecanico_nombre: R.mecanico_nombre.trim().toUpperCase(),
+      resultado: R.resultado, observacion: (R.observacion || '').trim(), constancia: !!R.constancia,
+      checklist: f.cats.flatMap(c => c.it.map(([id]) => ({ id, valor: R.checklist[id] }))),
+      fotos: Object.fromEntries(f.fotos.map(([id]) => [id, `${R.id}/${id}.jpg`])),
+      estado: 'enviada', realizado_por: YO.id, realizado_por_nombre: YO.nombre, creada_en_tablet: R.creada_en_tablet
+    }
+    const fotos = Object.fromEntries(f.fotos.map(([id]) => [id, FOTOS[id].blob]))
+    await colaPut(R.id, { row, fotos })
+    localStorage.setItem(LS_MEC, JSON.stringify({ identidad: row.mecanico_identidad, nombre: row.mecanico_nombre }))
+    await borradorDel()
+    Object.values(FOTOS).forEach(x => URL.revokeObjectURL(x.url))
+    R = null; FOTOS = {}; VISTA = 'lista'
+    toast('Guardada en la tablet. Enviando…')
+    await renderLista()
+    procesarCola()
+  }
+
+  let _enCola = false
+  async function procesarCola () {
+    if (_enCola) return
+    _enCola = true
+    let enviadas = 0
+    try {
+      for (const item of await colaTodo()) {
+        try {
+          for (const [id, blob] of Object.entries(item.fotos)) {
+            const up = await sb().storage.from(BUCKET).upload(item.row.fotos[id], blob, { contentType: 'image/jpeg', upsert: false })
+            // Ya estaba subida de un intento anterior: está bien, seguimos.
+            if (up.error && !/exist|duplicate/i.test(up.error.message || '')) throw up.error
+          }
+          const ins = await sb().from('ef_revisiones').insert(item.row)
+          if (ins.error && ins.error.code !== '23505') throw ins.error
+          await colaDel(item.row.id); enviadas++
+        } catch (e) {
+          item.error = (navigator.onLine === false ? 'Sin conexión. ' : '') + (e.message || String(e))
+          await colaPut(item.row.id, item)
+        }
+      }
+    } finally { _enCola = false }
+    if (enviadas) toast(`✓ ${enviadas} revisión(es) enviadas`, 'success')
+    if (VISTA === 'lista') renderLista()
+  }
+  window.addEventListener('online', () => { if (YO) procesarCola() })
+
+  // ── Eventos (delegados en la vista) ─────────────────────────────────────────
+  document.addEventListener('click', async ev => {
+    const el = ev.target.closest('#view-ef-ihtt [data-act]'); if (!el) return
+    const act = el.dataset.act
+    if (act === 'nueva') { R = nuevaRevision(); FOTOS = {}; VISTA = 'form'; renderForm(); return }
+    if (act === 'reintentar') { procesarCola(); return }
+    if (act === 'salir') { VISTA = 'lista'; renderLista(); return }   // el borrador queda guardado
+    if (act === 'descartar') {
+      if (!confirm('¿Descartar esta revisión? Se borran los datos y las fotos de la tablet.')) return
+      await borradorDel(); Object.values(FOTOS).forEach(x => URL.revokeObjectURL(x.url))
+      R = null; FOTOS = {}; VISTA = 'lista'; renderLista(); return
+    }
+    if (!R) return
+    if (act === 'buscar') { buscarHistorial(); return }
+    if (act === 'enviar') { enviar(); return }
+    if (act === 'cat') { el.parentElement.classList.toggle('open'); return }
+    if (act === 'obs') { R.observacion = el.dataset.v; const t = document.querySelector('#view-ef-ihtt [data-f="observacion"]'); if (t) t.value = R.observacion; guardarBorrador(); return }
+    if (act === 'seg') {
+      setPath(el.dataset.f, el.dataset.v)
+      if (el.dataset.f === 'servicio_id') R.formulario_id = ''
+      renderForm(); guardarBorrador(); return
+    }
+    if (act === 'item' || act === 'todo') {
+      const f = form()
+      const items = act === 'item' ? [[el.dataset.item]] : f.cats.find(c => c.id === el.dataset.cat).it
+      for (const [id] of items) {
+        const v = act === 'item' ? Number(el.dataset.v) : f.op[0][0]
+        R.checklist[id] = v
+        const k = f.op.findIndex(o => o[0] === v)
+        document.querySelectorAll(`#view-ef-ihtt .ef-seg[data-item="${id}"] button`).forEach((b, i) => { b.className = i === k ? 'on v' + k : '' })
+      }
+      for (const cat of f.cats) {
+        const n = cat.it.filter(i => R.checklist[i[0]] != null).length
+        const cnt = $('ef-cnt-' + cat.id); if (cnt) cnt.textContent = `${n}/${cat.it.length}`
+        $('ef-cat-' + cat.id)?.classList.toggle('ok', n === cat.it.length)
+      }
+      actualizarProgreso(); guardarBorrador()
+    }
+  })
+
+  document.addEventListener('input', ev => {
+    const el = ev.target.closest('#view-ef-ihtt [data-f]'); if (!el || !R || el.tagName === 'BUTTON') return
+    if (el.type === 'checkbox') return
+    let v = el.value
+    if (el.dataset.f === 'placa') { v = v.toUpperCase().replace(/[^A-Z0-9]/g, ''); el.value = v }
+    setPath(el.dataset.f, v)
+    actualizarProgreso(); guardarBorrador()
+  })
+
+  document.addEventListener('change', async ev => {
+    const el = ev.target.closest('#view-ef-ihtt [data-f], #view-ef-ihtt [data-foto]'); if (!el || !R) return
+    if (el.dataset.foto) {
+      const file = el.files && el.files[0]; if (!file) return
+      try {
+        const blob = await comprimir(file)
+        if (FOTOS[el.dataset.foto]) URL.revokeObjectURL(FOTOS[el.dataset.foto].url)
+        FOTOS[el.dataset.foto] = { blob, url: URL.createObjectURL(blob) }
+        const y = window.scrollY; renderForm(); window.scrollTo(0, y); guardarBorrador()
+      } catch (e) { toast(e.message || String(e), 'error') }
+      return
+    }
+    if (el.type === 'checkbox') setPath(el.dataset.f, el.checked)
+    else setPath(el.dataset.f, el.value)
+    if (el.dataset.f === 'formulario_id' || el.dataset.rerender) { const y = window.scrollY; renderForm(); window.scrollTo(0, y) }
+    if (el.dataset.f === 'unidad.marca' || el.dataset.f === 'unidad.color') {
+      const par = buscarPar(el.dataset.f === 'unidad.marca' ? C().marcas : C().colores, el.value)
+      el.classList.toggle('bad', !!el.value && !par)
+      if (par) { el.value = par[1]; setPath(el.dataset.f, par[1]) }
+    }
+    actualizarProgreso(); guardarBorrador()
+  })
+})()

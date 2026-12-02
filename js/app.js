@@ -188,7 +188,7 @@ function setupUI() {
   // ── PERMISOS POR ROL ──
   // Definir qué nav-items ve cada rol
   const permisos = {
-    super_admin: ['nav-usuarios', 'nav-compras', 'nav-pendientes', 'nav-caja', 'nav-caja-chica', 'nav-cxp', 'nav-cuentas-cobrar', 'nav-aprobaciones', 'nav-vehiculos', 'nav-catalogo', 'nav-tipos-origen', 'nav-partidas', 'nav-importar', 'nav-importar-compras', 'nav-importar-costos', 'nav-importar-trucha', 'nav-importar-fact-taxis', 'nav-importar-taxis', 'nav-partidas-taxis', 'nav-unidades-taxis', 'nav-financiamiento', 'nav-cierre-recibos', 'nav-revision-taxis', 'nav-timers-taxis', 'nav-concilia-taxis', 'nav-conciliacion', 'nav-auxiliar', 'nav-balance-comp', 'nav-saldos-cuentas', 'nav-balance-general', 'nav-estado-resultados', 'nav-cierre-diario', 'nav-rentabilidad-taxis', 'nav-empleados', 'nav-planilla', 'nav-prestamos-emp', 'nav-asistencia', 'nav-config-planilla', 'nav-actividad', 'nav-declaracion-isv', 'nav-export-fiscal', 'nav-conciliacion-puente', 'nav-proveedores', 'nav-verif-compras', 'nav-gastos-huerfanos', 'nav-rangos-ventas', 'nav-yonker', 'nav-vacaciones', 'nav-comisiones-pago', 'nav-jefe-pista', 'nav-cotizador', 'nav-estados-fisicos', 'nav-mecanico', 'nav-precios', 'nav-checklist-config', 'nav-comisiones-dash', 'nav-cafeteria', 'nav-prospectos'],
+    super_admin: ['nav-usuarios', 'nav-compras', 'nav-pendientes', 'nav-caja', 'nav-caja-chica', 'nav-cxp', 'nav-cuentas-cobrar', 'nav-aprobaciones', 'nav-vehiculos', 'nav-catalogo', 'nav-tipos-origen', 'nav-partidas', 'nav-importar', 'nav-importar-compras', 'nav-importar-costos', 'nav-importar-trucha', 'nav-importar-fact-taxis', 'nav-importar-taxis', 'nav-partidas-taxis', 'nav-unidades-taxis', 'nav-financiamiento', 'nav-cierre-recibos', 'nav-revision-taxis', 'nav-timers-taxis', 'nav-concilia-taxis', 'nav-conciliacion', 'nav-auxiliar', 'nav-balance-comp', 'nav-saldos-cuentas', 'nav-balance-general', 'nav-estado-resultados', 'nav-cierre-diario', 'nav-rentabilidad-taxis', 'nav-empleados', 'nav-planilla', 'nav-prestamos-emp', 'nav-asistencia', 'nav-config-planilla', 'nav-actividad', 'nav-declaracion-isv', 'nav-export-fiscal', 'nav-conciliacion-puente', 'nav-proveedores', 'nav-verif-compras', 'nav-gastos-huerfanos', 'nav-rangos-ventas', 'nav-yonker', 'nav-vacaciones', 'nav-comisiones-pago', 'nav-jefe-pista', 'nav-cotizador', 'nav-estados-fisicos', 'nav-mecanico', 'nav-ef-ihtt', 'nav-precios', 'nav-checklist-config', 'nav-comisiones-dash', 'nav-cafeteria', 'nav-prospectos'],
     contador:    ['nav-compras', 'nav-pendientes', 'nav-aprobaciones', 'nav-vehiculos', 'nav-catalogo', 'nav-partidas', 'nav-importar', 'nav-importar-compras', 'nav-importar-costos', 'nav-importar-trucha', 'nav-importar-fact-taxis', 'nav-importar-taxis', 'nav-partidas-taxis', 'nav-unidades-taxis', 'nav-caja-chica', 'nav-cierre-recibos', 'nav-revision-taxis', 'nav-timers-taxis', 'rtx-tab-dash', 'rtx-tab-mot', 'rtx-tab-km', 'rtx-tab-hist', 'nav-concilia-taxis', 'nav-conciliacion', 'nav-auxiliar', 'nav-balance-comp', 'nav-saldos-cuentas', 'nav-balance-general', 'nav-estado-resultados', 'nav-cierre-diario', 'nav-rentabilidad-taxis', 'nav-empleados', 'nav-planilla', 'nav-prestamos-emp', 'nav-asistencia', 'nav-conciliacion-puente', 'nav-proveedores', 'nav-verif-compras', 'nav-gastos-huerfanos', 'nav-rangos-ventas', 'nav-vacaciones', 'nav-comisiones-pago', 'nav-declaracion-isv'],
     aux_contable:['nav-compras', 'nav-pendientes', 'nav-vehiculos', 'nav-catalogo', 'nav-partidas', 'nav-importar', 'nav-importar-compras', 'nav-importar-costos', 'nav-importar-trucha', 'nav-caja-chica', 'nav-cxp', 'nav-auxiliar', 'nav-balance-comp', 'nav-saldos-cuentas', 'nav-balance-general', 'nav-conciliacion-puente', 'nav-proveedores', 'nav-verif-compras', 'nav-revision-taxis', 'rtx-tab-dash', 'rtx-tab-mot', 'rtx-tab-km', 'rtx-tab-hist'],
     compras:     ['nav-compras', 'nav-pendientes', 'nav-vehiculos', 'nav-jefe-pista'],
@@ -199,12 +199,13 @@ function setupUI() {
     // vería cuánta comisión paga cada hallazgo ANTES de inspeccionar, y la inspección se
     // convertiría en una lista de compras. Su pantalla le muestra el estimado DESPUÉS de
     // marcar el hallazgo — ese es el orden correcto.
-    mecanico:    ['nav-mecanico'],
+    // También llena el estado físico del IHTT desde la tablet (js/ef_ihtt.js).
+    mecanico:    ['nav-mecanico', 'nav-ef-ihtt'],
 
     // El jefe de pista abre la orden, envía los hallazgos y registra el "no se vendió".
     // Ve Precios en SOLO LECTURA (puedeEditar() de precios.js solo deja a gerencia):
     // necesita responderle al cliente, no cambiar la base de la comisión.
-    jefe_pista:  ['nav-jefe-pista', 'nav-cotizador', 'nav-precios'],
+    jefe_pista:  ['nav-jefe-pista', 'nav-cotizador', 'nav-precios', 'nav-ef-ihtt'],
 
     // El cotizador busca las piezas y pone los precios. Ve Jefe de Pista para entender
     // en qué fase está cada orden y a quién le corre el reloj.
@@ -262,6 +263,7 @@ function setupUI() {
   if (p.rol === 'admin' || p.rol === 'super_admin') {
     if (!visibles.includes('nav-cotizador')) visibles = [...visibles, 'nav-cotizador']
     if (!visibles.includes('nav-estados-fisicos')) visibles = [...visibles, 'nav-estados-fisicos']
+    if (!visibles.includes('nav-ef-ihtt')) visibles = [...visibles, 'nav-ef-ihtt']
   }
   // Si tiene alguna pestaña de Yonker marcada, mostrar el menú Yonker aunque no marcaran 'Yonker (Ventas)'
   const YK_TAB_IDS = ['yk-tab-imp', 'yk-tab-rep', 'yk-tab-dev', 'yk-tab-exp', 'yk-tab-cot']
@@ -312,7 +314,7 @@ function setupUI() {
 
   // Ocultar sección Cotizador si no tiene el módulo
   const sectionCotizador = document.getElementById('section-cotizador')
-  if (sectionCotizador) sectionCotizador.classList.toggle('hidden', !visibles.includes('nav-cotizador') && !visibles.includes('nav-jefe-pista') && !visibles.includes('nav-mecanico'))
+  if (sectionCotizador) sectionCotizador.classList.toggle('hidden', !visibles.includes('nav-cotizador') && !visibles.includes('nav-jefe-pista') && !visibles.includes('nav-mecanico') && !visibles.includes('nav-ef-ihtt'))
 
   // Sección Gestión de flota
   const flotaItems = ['nav-vehiculos', 'nav-unidades-taxis', 'nav-financiamiento', 'nav-cierre-recibos', 'nav-revision-taxis', 'nav-timers-taxis']
@@ -749,6 +751,7 @@ const MODULOS_CATALOGO = [
     ['nav-jefe-pista', '🧰 Jefe de Pista'],
     ['nav-cotizador', 'Cotizador (Proformas)'],
     ['nav-mecanico', '🔧 Checklist de inspección (mecánico)'],
+    ['nav-ef-ihtt', '🚚 Estado físico IHTT (tablet)'],
     ['nav-precios', '💰 Precios y códigos de comisión'],
     ['nav-checklist-config', '⚙️ Configurar Checklist'],
     ['nav-estados-fisicos', 'Conciliación de Estados Físicos']
