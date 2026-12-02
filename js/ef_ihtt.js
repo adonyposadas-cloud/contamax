@@ -256,39 +256,49 @@
       <div class="ef-f" style="grid-column:1/-1"><label>Distancia entre ejes (m)</label><div class="ef-grid">
       ${Array.from({ length: nEjes() - 1 }, (_, i) => i + 2).map(n => campo(`unidad.distancias.${n}`, `Ejes ${n - 1}-${n}`, true, 'inputmode="decimal"')).join('')}
       </div></div>` : ''
+    // Lo que el IHTT ya sabe de la placa (marca, modelo, año, tipo, combustible, motor,
+    // chasis, propietario) el portal lo rellena y lo BLOQUEA al escribir la placa: no
+    // hace falta pedírselo al mecánico. Va aparte, opcional, solo para el vehículo que
+    // el IHTT todavía no tiene. Lo que el IHTT nunca trae (VIN, cilindraje, capacidad,
+    // medidas, ejes) y el color, que a veces falta, sí es obligatorio.
+    const yaTiene = ['marca', 'modelo', 'anio', 'tipo', 'combustible_id', 'motor', 'chasis'].some(k => String(u[k] || '').trim())
+      || String(R.propietario_nombre || '').trim()
     return `
-      <div class="ef-h">2 · Datos de la unidad</div>
+      <div class="ef-h">2 · Datos que el IHTT no trae</div>
       <div class="ef-card"><div class="ef-grid">
-        <div class="ef-f"><label class="req">Marca</label><input class="ef-in" data-f="unidad.marca" list="ef-dl-marcas" value="${esc(u.marca)}" autocapitalize="characters"></div>
-        ${campo('unidad.modelo', 'Modelo', true)}
-        <div class="ef-f"><label class="req">Año</label><select class="ef-in" data-f="unidad.anio"><option value="">Seleccione</option>
-          ${c.anios.map(a => `<option ${String(a) === String(u.anio) ? 'selected' : ''}>${a}</option>`).join('')}</select></div>
-        ${campo('unidad.tipo', 'Tipo (ej. CAMION FURGON)', true)}
+        ${campo('unidad.vin', 'VIN', true, 'autocapitalize="characters"')}
         <div class="ef-f"><label class="req">Color</label><input class="ef-in" data-f="unidad.color" list="ef-dl-colores" value="${esc(u.color)}" autocapitalize="characters"></div>
-        <div class="ef-f"><label class="req">Combustible</label><select class="ef-in" data-f="unidad.combustible_id"><option value="">Seleccione</option>
-          ${c.combustibles.map(x => `<option value="${x[0]}" ${x[0] === u.combustible_id ? 'selected' : ''}>${esc(x[1])}</option>`).join('')}</select></div>
-        ${campo('unidad.motor', 'Motor', true)}
-        ${campo('unidad.vin', 'VIN', true)}
-        ${campo('unidad.chasis', 'Chasis', true)}
         ${campo('unidad.cilindraje', 'Cilindraje', true, 'inputmode="numeric"')}
         ${campo('unidad.capacidad', lblCapacidad(), true, 'inputmode="numeric"')}
         ${esBusInt() ? campo('unidad.asientos', 'Número de asientos', true, 'inputmode="numeric"') : ''}
         ${esCarga() ? campo('unidad.largo', 'Largo (m)', true, 'inputmode="decimal"') + campo('unidad.ancho', 'Ancho (m)', true, 'inputmode="decimal"') + campo('unidad.alto', 'Alto (m)', true, 'inputmode="decimal"') : ''}
         ${ejes}${dist}
-      </div>
+      </div></div>
+
+      <details class="ef-card" ${yaTiene ? 'open' : ''}>
+        <summary style="cursor:pointer;font-weight:700;padding:2px 0">Solo si el IHTT no los trae
+          <small style="display:block;font-weight:400;color:var(--text3);margin-top:3px">Marca, modelo, año, motor, chasis y propietario los pone el portal solo con la placa. Llenalos únicamente si el vehículo es nuevo en el IHTT.</small></summary>
+        <div class="ef-grid" style="margin-top:12px">
+        <div class="ef-f"><label>Marca</label><input class="ef-in" data-f="unidad.marca" list="ef-dl-marcas" value="${esc(u.marca)}" autocapitalize="characters"></div>
+        ${campo('unidad.modelo', 'Modelo', false)}
+        <div class="ef-f"><label>Año</label><select class="ef-in" data-f="unidad.anio"><option value="">Seleccione</option>
+          ${c.anios.map(a => `<option ${String(a) === String(u.anio) ? 'selected' : ''}>${a}</option>`).join('')}</select></div>
+        ${campo('unidad.tipo', 'Tipo (ej. CAMION FURGON)', false)}
+        <div class="ef-f"><label>Combustible</label><select class="ef-in" data-f="unidad.combustible_id"><option value="">Seleccione</option>
+          ${c.combustibles.map(x => `<option value="${x[0]}" ${x[0] === u.combustible_id ? 'selected' : ''}>${esc(x[1])}</option>`).join('')}</select></div>
+        ${campo('unidad.motor', 'Motor', false)}
+        ${campo('unidad.chasis', 'Chasis', false)}
+        ${campo('propietario_rtn', 'RTN del propietario', false, 'inputmode="numeric" maxlength="14"')}
+        ${campo('propietario_nombre', 'Nombre del propietario', false, 'autocapitalize="characters"')}
+        </div>
+      </details>
       <datalist id="ef-dl-marcas">${c.marcas.map(m => `<option value="${esc(m[1])}">`).join('')}</datalist>
-      <datalist id="ef-dl-colores">${c.colores.map(m => `<option value="${esc(m[1])}">`).join('')}</datalist>
-      </div>
-      <div class="ef-h">3 · Propietario</div>
-      <div class="ef-card"><div class="ef-grid">
-        ${campo('propietario_rtn', 'RTN', true, 'inputmode="numeric" maxlength="14"')}
-        ${campo('propietario_nombre', 'Nombre', true, 'autocapitalize="characters"')}
-      </div></div>`
+      <datalist id="ef-dl-colores">${c.colores.map(m => `<option value="${esc(m[1])}">`).join('')}</datalist>`
   }
 
   function renderChecklist () {
     const f = form()
-    return `<div class="ef-h">4 · Revisión (${f.cats.reduce((n, c) => n + c.it.length, 0)} puntos)</div>
+    return `<div class="ef-h">3 · Revisión (${f.cats.reduce((n, c) => n + c.it.length, 0)} puntos)</div>
       ${f.cats.map(cat => {
         const hechos = cat.it.filter(i => R.checklist[i[0]] != null).length
         return `<div class="ef-cat ${hechos === cat.it.length ? 'ok' : ''}" id="ef-cat-${cat.id}">
@@ -305,7 +315,7 @@
 
   function renderFotos () {
     const f = form()
-    return `<div class="ef-h">5 · Fotografías (${f.fotos.length})</div>
+    return `<div class="ef-h">4 · Fotografías (${f.fotos.length})</div>
       <div class="ef-card">${f.fotos.map(([id, d], i) => `
         <div class="ef-foto">
           ${FOTOS[id] ? `<img src="${FOTOS[id].url}" alt="">` : '<div class="ph">📷</div>'}
@@ -317,7 +327,7 @@
 
   function renderResultado () {
     const OBS = 'VEHICULO EN OPTIMAS CONDICIONES PARA USO. SE HACE REFERENCIA AL ARTICULO # 23 DE LA LEY IHTT'
-    return `<div class="ef-h">6 · Resultado</div>
+    return `<div class="ef-h">5 · Resultado</div>
       <div class="ef-card">
         <div class="ef-f"><label class="req">Resultado</label>${seg('resultado', [['APROBADA', 'Aprobada'], ['RECHAZADA', 'Rechazada', 'no']], R.resultado)}</div>
         <div class="ef-f" style="margin-top:12px"><label>Observación</label>
@@ -339,10 +349,11 @@
     if (String(R.placa || '').trim().length < 6) out.push('Placa (mínimo 6 caracteres)')
     if (!R.servicio_id) out.push('Tipo de servicio')
     if (!f) { out.push('Tipo de formulario'); return out }
-    if (!buscarPar(C().marcas, u.marca)) out.push(u.marca ? `Marca “${u.marca}” no está en la lista del IHTT` : 'Marca')
+    // Marca y propietario son opcionales (los trae el IHTT), pero si se escribe una marca
+    // tiene que existir en la lista del portal, o el bot no la puede elegir.
+    if (String(u.marca || '').trim() && !buscarPar(C().marcas, u.marca)) out.push(`Marca “${u.marca}” no está en la lista del IHTT`)
     if (!buscarPar(C().colores, u.color)) out.push(u.color ? `Color “${u.color}” no está en la lista del IHTT` : 'Color')
-    for (const [k, l] of [['modelo', 'Modelo'], ['anio', 'Año'], ['tipo', 'Tipo'], ['combustible_id', 'Combustible'], ['motor', 'Motor'],
-      ['vin', 'VIN'], ['chasis', 'Chasis'], ['cilindraje', 'Cilindraje'], ['capacidad', 'Capacidad']]) if (!String(u[k] || '').trim()) out.push(l)
+    for (const [k, l] of [['vin', 'VIN'], ['cilindraje', 'Cilindraje'], ['capacidad', 'Capacidad']]) if (!String(u[k] || '').trim()) out.push(l)
     for (const k of ['cilindraje', 'capacidad']) if (String(u[k] || '').trim() && !/^\d+$/.test(String(u[k]).trim())) out.push(`${k === 'capacidad' ? 'Capacidad' : 'Cilindraje'}: solo números enteros`)
     if (esBusInt() && !String(u.asientos || '').trim()) out.push('Número de asientos')
     if (esCarga()) for (const [k, l] of [['largo', 'Largo'], ['ancho', 'Ancho'], ['alto', 'Alto']]) if (!String(u[k] || '').trim()) out.push(l)
@@ -350,8 +361,6 @@
       if (!u.ejes_id) out.push('Ejes')
       for (let n = 2; n <= nEjes(); n++) if (!String((u.distancias || {})[n] || '').trim()) out.push(`Distancia entre ejes ${n - 1}-${n}`)
     }
-    if (!String(R.propietario_rtn || '').trim()) out.push('RTN del propietario')
-    if (!String(R.propietario_nombre || '').trim()) out.push('Nombre del propietario')
     const sin = f.cats.reduce((n, c) => n + c.it.filter(i => R.checklist[i[0]] == null).length, 0)
     if (sin) out.push(`${sin} punto(s) de la revisión sin responder`)
     const sinFoto = f.fotos.filter(([id]) => !FOTOS[id]).map(x => x[1])
@@ -421,19 +430,20 @@
     if (fl.length) { toast('Falta completar: ' + fl.slice(0, 3).join(' · ') + (fl.length > 3 ? ` (+${fl.length - 3})` : ''), 'error'); return }
     const f = form(), u = R.unidad
     const marca = buscarPar(C().marcas, u.marca), color = buscarPar(C().colores, u.color)
-    const comb = C().combustibles.find(x => x[0] === u.combustible_id)
+    const comb = C().combustibles.find(x => x[0] === u.combustible_id) || ['', '']
+    const s = v => String(v == null ? '' : v).trim()
     const row = {
       id: R.id, placa: R.placa.trim().toUpperCase(), servicio_id: R.servicio_id, formulario_id: R.formulario_id, formulario: f.d,
       unidad: {
-        marca_id: marca[0], marca: marca[1], color_id: color[0], color: color[1], combustible_id: comb[0], combustible: comb[1],
-        modelo: u.modelo.trim(), anio: String(u.anio), tipo: u.tipo.trim(), motor: u.motor.trim(), vin: u.vin.trim(), chasis: u.chasis.trim(),
+        marca_id: marca ? marca[0] : '', marca: marca ? marca[1] : '', color_id: color[0], color: color[1], combustible_id: comb[0], combustible: comb[1],
+        modelo: s(u.modelo), anio: s(u.anio), tipo: s(u.tipo), motor: s(u.motor), vin: s(u.vin).toUpperCase(), chasis: s(u.chasis),
         cilindraje: String(u.cilindraje).trim(), capacidad: String(u.capacidad).trim(),
         asientos: esBusInt() ? String(u.asientos).trim() : '',
         largo: esCarga() ? String(u.largo).trim() : '', ancho: esCarga() ? String(u.ancho).trim() : '', alto: esCarga() ? String(u.alto).trim() : '',
         ejes_id: llevaEjes() ? u.ejes_id : '',
         distancias: llevaEjes() ? Array.from({ length: Math.max(0, nEjes() - 1) }, (_, i) => ({ eje: i + 2, valor: String(u.distancias[i + 2]).trim() })) : []
       },
-      propietario_rtn: R.propietario_rtn.trim(), propietario_nombre: R.propietario_nombre.trim().toUpperCase(),
+      propietario_rtn: s(R.propietario_rtn), propietario_nombre: s(R.propietario_nombre).toUpperCase(),
       mecanico_identidad: R.mecanico_identidad.trim(), mecanico_nombre: R.mecanico_nombre.trim().toUpperCase(),
       resultado: R.resultado, observacion: (R.observacion || '').trim(), constancia: !!R.constancia,
       checklist: f.cats.flatMap(c => c.it.map(([id]) => ({ id, valor: R.checklist[id] }))),
