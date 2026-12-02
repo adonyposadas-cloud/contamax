@@ -220,12 +220,9 @@ window.__prospBuild = '20260720c'
     F.q = v
     const b = document.getElementById('prosp-body')
     if (!b) return
-    // Repintar solo la lista para no perder el foco del buscador
-    const cur = document.activeElement
+    // Se repinta todo menos el buscador (ver js/foco.js): el teclado del teléfono no se reinicia
     FG = {}; FGn = 0
-    b.innerHTML = vistaTalleres()
-    const nq = document.getElementById('prosp-q')
-    if (nq && cur && cur.id === 'prosp-q') { nq.focus(); nq.setSelectionRange(v.length, v.length) }
+    window.pintarSinPerderFoco(b, vistaTalleres())
   }
 
   window.prospFiltro = function (k, v) {

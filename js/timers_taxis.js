@@ -154,9 +154,10 @@
     }
   }
 
-  function pintar () {
-    const box = $('tt-contenido')
-    if (!box) return
+  // La tabla va aparte del buscador: al escribir solo se repinta la tabla. Si se
+  // repinta el buscador, en el teléfono el teclado se reinicia (vuelve al de
+  // letras) con cada tecla.
+  function tablaHTML () {
     const q = busca.toLowerCase().trim()
     // Con texto en el buscador se busca en TODAS las unidades (el filtro de arriba no aplica)
     const lista = filas.filter(f => q || pasaFiltro(f)).filter(f => !q || [f.d.unidad, f.d.nombre, f.u?.motorista, f.u?.propietario, f.u?.placa]
@@ -173,6 +174,17 @@
         ? (a, b) => (Number(a.d.unidad) || 0) - (Number(b.d.unidad) || 0) || (b.enUso ? 1 : 0) - (a.enUso ? 1 : 0)
         : (a, b) => b.alertas.length - a.alertas.length || (Number(a.d.unidad) || 0) - (Number(b.d.unidad) || 0))
     const th = (col, txt) => `<th style="cursor:pointer;white-space:normal" onclick="ttOrdenar_('${col}')" title="Ordenar por esta columna">${txt}${ordenCol === col ? (ordenDir === 1 ? ' ▲' : ' ▼') : ' <span style="opacity:.35">⇅</span>'}</th>`
+    return `<table>
+        <thead><tr>
+          ${th('unidad', 'Unidad')}<th>Dispositivo</th><th>Modo / timer</th>${th('corte', 'Corte programado')}${th('ultima', 'Última programación del bot')}<th>Alertas</th><th></th>
+        </tr></thead>
+        <tbody>${lista.length ? lista.map(fila).join('') : '<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--text3)">Nada en este filtro</td></tr>'}</tbody>
+      </table>`
+  }
+
+  function pintar () {
+    const box = $('tt-contenido')
+    if (!box) return
     const cuenta = (fn) => filas.filter(f => !f.ignorar).filter(fn).length
     const chips = [
       ['problemas', 'Con alertas', cuenta(f => f.alertas.length > 0 || !!f.pend)],
@@ -205,12 +217,7 @@
           ${chips.map(([k, l, n]) => `<button class="btn ${filtro === k ? 'btn-gold' : 'btn-ghost'}" style="padding:4px 12px;font-size:12px" onclick="ttFiltro('${k}')">${l} <span style="opacity:.7">(${n})</span></button>`).join('')}
         </div>
       </div>
-      <div class="table-wrap"><table>
-        <thead><tr>
-          ${th('unidad', 'Unidad')}<th>Dispositivo</th><th>Modo / timer</th>${th('corte', 'Corte programado')}${th('ultima', 'Última programación del bot')}<th>Alertas</th><th></th>
-        </tr></thead>
-        <tbody>${lista.length ? lista.map(fila).join('') : '<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--text3)">Nada en este filtro</td></tr>'}</tbody>
-      </table></div>
+      <div class="table-wrap" id="tt-tabla">${tablaHTML()}</div>
       <div style="font-size:11.5px;color:var(--text3);margin-top:8px">
         "Corte movido": el inicio del timer ya no es el que dejó el bot en su última programación (alguien lo cambió en la app o se corrió).
         Las órdenes las ejecuta el bot cuando el dispositivo está en línea. La hora normal del corte es 7:30 p. m.; un carro puede tener otra si se le da una orden con otra hora.
@@ -298,7 +305,7 @@
     if (ordenCol !== col) { ordenCol = col; ordenDir = 1 } else if (ordenDir === 1) ordenDir = -1; else { ordenCol = null; ordenDir = 1 }
     pintar()
   }
-  window.ttBuscar = (v) => { busca = v; pintar(); const i = $('tt-buscar'); if (i) { i.focus(); i.setSelectionRange(v.length, v.length) } }
+  window.ttBuscar = (v) => { busca = v; const t = $('tt-tabla'); if (t) t.innerHTML = tablaHTML(); else pintar() }
 
   // Orden: activar / poner corte con la fecha elegida (siempre 19:30 de Honduras)
   window.ttOrdenar = (deviceId) => {

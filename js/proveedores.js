@@ -125,7 +125,7 @@ function pvRender() {
     </div>`
   }).join('') || `<div style="text-align:center;padding:30px;color:var(--text3)">Sin proveedores${q ? ' para "' + q + '"' : ''}</div>`
 
-  cont.innerHTML = `
+  window.pintarSinPerderFoco(cont, `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
       <div style="font-size:12px;color:var(--text3)">${pvProveedores.length} proveedor(es)${conAlerta ? ` · <span style="color:var(--red)">${conAlerta} con alerta</span>` : ''}</div>
       <div style="display:flex;gap:8px">
@@ -134,9 +134,8 @@ function pvRender() {
         ${pvPuedeEditar() ? '<button class="btn btn-gold" onclick="pvEditarProveedor(null)" style="padding:6px 14px;font-size:12px">+ Proveedor</button>' : ''}
       </div>
     </div>
-    ${filas}`
-  const inp = document.getElementById('pv-filtro')
-  if (inp && pvFiltroFocus) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length) }
+    ${filas}`)
+  // El buscador queda vivo mientras se escribe (ver js/foco.js): el teclado del teléfono no se reinicia.
 }
 let pvFiltroFocus = false
 window.pvFiltrar = (txt) => { pvFiltro = txt || ''; pvFiltroFocus = true; pvRender() }

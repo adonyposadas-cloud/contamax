@@ -226,24 +226,23 @@ window.__cafBuild = '20260720b'
   function pintarBody () {
     const b = document.getElementById('caf-body')
     if (!b) return
-    b.innerHTML = TAB === 'insumos' ? vistaInsumos()
+    window.pintarSinPerderFoco(b, TAB === 'insumos' ? vistaInsumos()
       : TAB === 'recetas' ? vistaRecetas()
         : TAB === 'ventas' ? vistaVentas()
           : TAB === 'cortes' ? vistaCortes()
             : TAB === 'envios' ? vistaEnvios()
               : TAB === 'compras' ? vistaCompras()
-                : vistaMovs()
+                : vistaMovs())
   }
 
   window.cafTab = function (k) { TAB = k; render() }
 
   // Repinta el cuerpo y devuelve el cursor al buscador: sin esto, cada letra
   // tecleada haría perder el foco y habría que volver a tocar el campo.
-  function repintarConFoco (idCampo) {
-    const val = document.getElementById(idCampo)?.value ?? ''
+  // pintarBody deja vivo el campo donde se escribe (ver js/foco.js): así el
+  // teclado del teléfono no se reinicia con cada tecla.
+  function repintarConFoco () {
     pintarBody()
-    const el = document.getElementById(idCampo)
-    if (el) { el.focus(); el.setSelectionRange(val.length, val.length) }
   }
 
   // Buscador reutilizable

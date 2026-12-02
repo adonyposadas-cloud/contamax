@@ -374,7 +374,8 @@
     if (bp) {
       const filas = bancosPos()
       const foco = document.activeElement?.dataset?.dep
-      bp.innerHTML = !filas.length ? '' : `<div style="font-weight:600;margin:4px 0 6px">🏦 Ventas por POS · lo que deposita el banco</div>
+      // El campo donde se escribe no se reemplaza (ver js/foco.js): el teclado del teléfono no se reinicia
+      window.pintarSinPerderFoco(bp, !filas.length ? '' : `<div style="font-weight:600;margin:4px 0 6px">🏦 Ventas por POS · lo que deposita el banco</div>
         <div class="table-wrap"><table class="cq-card" style="font-size:13px">
         <thead><tr><th>Centro</th><th>POS</th><th style="text-align:right">Venta (lotes)</th><th style="text-align:right">Retenido</th>
           <th style="text-align:right">Depósito del banco</th><th style="text-align:right">Comisión</th><th style="text-align:right">Tasa</th></tr></thead>
@@ -385,8 +386,8 @@
           <td style="text-align:right"><input type="number" step="0.01" data-dep="${esc(x.k)}" value="${esc(depositos[x.k] ?? '')}" placeholder="${fmt(x.dep)}" title="Vacío = se calcula con la tasa del POS" style="width:110px;text-align:right"></td>
           <td class="mono" style="text-align:right" title="${esc(Object.entries(x.comPor).map(([cf, v]) => cf + ': ' + fmt(v)).join(' · '))}">${fmt(x.com)}${Object.keys(x.comPor).length > 1 ? `<div style="font-size:11px;color:var(--text3)">${Object.entries(x.comPor).filter(([cf]) => cf !== x.centro).map(([cf, v]) => esc(cf) + ' ' + fmt(v)).join(' · ')}</div>` : ''}</td>
           <td class="mono" style="text-align:right;color:${x.alerta ? 'var(--red)' : 'var(--green)'}">${x.real != null ? x.real.toFixed(2) + '%' : (isNaN(x.t) ? '—' : x.t + '% (tasa)')}${x.alerta ? ' ⚠' : x.real != null ? ' ✓' : ''}</td>
-        </tr>${x.alerta ? `<tr><td colspan="7" style="color:var(--red);font-size:12px">⚠ ${esc(x.centro)} · ${esc(NOMBRE_BANCO[x.b])}: tasa ${x.real != null ? x.real.toFixed(2) + '%' : '—'}.${esc(x.alerta)}</td></tr>` : ''}`).join('')}</tbody></table></div>`
-      if (foco) { const el = bp.querySelector(`[data-dep="${CSS.escape(foco)}"]`); if (el) { el.focus(); const v = el.value; el.value = ''; el.value = v } }
+        </tr>${x.alerta ? `<tr><td colspan="7" style="color:var(--red);font-size:12px">⚠ ${esc(x.centro)} · ${esc(NOMBRE_BANCO[x.b])}: tasa ${x.real != null ? x.real.toFixed(2) + '%' : '—'}.${esc(x.alerta)}</td></tr>` : ''}`).join('')}</tbody></table></div>`, foco ? `[data-dep="${CSS.escape(foco)}"]` : null)
+      if (foco && document.activeElement?.dataset?.dep !== foco) { const el = bp.querySelector(`[data-dep="${CSS.escape(foco)}"]`); if (el) { el.focus(); const v = el.value; el.value = ''; el.value = v } }
     }
     const res = document.getElementById('cuadre-cajeros-resumen')
     if (res && ctx) {

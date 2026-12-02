@@ -132,7 +132,7 @@ function ghRender() {
     ${ghUnidadAbierta === u.codigo ? ghFilasDetalle(u) : ''}
   `).join('') || `<tr><td colspan="5" style="text-align:center;padding:16px;color:var(--text3)">Sin coincidencias para "${q}"</td></tr>`
 
-  cont.innerHTML = `
+  window.pintarSinPerderFoco(cont, `
     <div class="form-card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
         <div>
@@ -151,10 +151,8 @@ function ghRender() {
         <thead><tr><th>Unidad</th><th>Motorista</th><th>Categoría</th><th style="text-align:center">Líneas</th><th style="text-align:right">Total no cobrado</th></tr></thead>
         <tbody>${filasUnidad}</tbody>
       </table>
-    </div>`
-  // Mantener el foco en el input al re-renderizar mientras se escribe
-  const inp = document.getElementById('gh-filtro')
-  if (inp && ghFiltroFocus) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length) }
+    </div>`)
+  // El buscador queda vivo mientras se escribe (ver js/foco.js); no hace falta devolverle el foco.
 }
 
 function ghFilasDetalle(u) {

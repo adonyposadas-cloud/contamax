@@ -1006,14 +1006,15 @@ function rtxDashPintar() {
     </div>` : ''
 
   if (esHoy && rtxDashAudit) {
-    pane.innerHTML = barra + resumen + auditBar + rtxDashAuditCard()
+    window.pintarSinPerderFoco(pane, barra + resumen + auditBar + rtxDashAuditCard())
   } else {
-    pane.innerHTML = barra + resumen + auditBar + desglose + pendientes + depositos
+    window.pintarSinPerderFoco(pane, barra + resumen + auditBar + desglose + pendientes + depositos)
   }
 
   rtxColorearNotasBtns()   // pinta el botón Notas según el autor de la última nota
 
-  if (hadFocus) {
+  // El buscador no se reemplaza mientras se escribe (ver js/foco.js); esto solo cubre el caso raro de que sí.
+  if (hadFocus && document.activeElement?.id !== 'dash-search') {
     const ne = document.getElementById('dash-search')
     if (ne) { ne.focus(); if (caret != null) { try { ne.setSelectionRange(caret, caret) } catch (e) {} } }
   }
@@ -1782,9 +1783,9 @@ function rtxMotPintar() {
     : '<div class="rtx-empty">Sin resultados.</div>'
   const resumen = (rtxMotLpk && rtxMotSoloBajos && lista.length)
     ? `<div class="mot-bajos-res">${lista.length} motorista(s) bajo el mínimo · ordenados del peor al menos malo</div>` : ''
-  pane.innerHTML = `${search}${chips}${barra}${resumen}<div class="mot-lista">${rows || vacio}</div>`
+  window.pintarSinPerderFoco(pane, `${search}${chips}${barra}${resumen}<div class="mot-lista">${rows || vacio}</div>`)
 
-  if (hadFocus) { const ne = document.getElementById('rtx-mot-search'); if (ne) { ne.focus(); if (caret != null) { try { ne.setSelectionRange(caret, caret) } catch (e) {} } } }
+  if (hadFocus && document.activeElement?.id !== 'rtx-mot-search') { const ne = document.getElementById('rtx-mot-search'); if (ne) { ne.focus(); if (caret != null) { try { ne.setSelectionRange(caret, caret) } catch (e) {} } } }
 }
 
 window.rtxMotBuscar = (v) => { rtxMotBusqueda = v || ''; rtxMotPintar() }

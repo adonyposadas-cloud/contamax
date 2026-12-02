@@ -166,7 +166,7 @@ function vcRender() {
     </tr>`
   }).join('') || `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3)">Sin facturas${q ? ' para "' + q + '"' : ''}</td></tr>`
 
-  cont.innerHTML = `
+  window.pintarSinPerderFoco(cont, `
     <div class="form-card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
         <div>
@@ -188,12 +188,8 @@ function vcRender() {
           <tbody>${filas}</tbody>
         </table>
       </div>
-    </div>`
-  // Restaurar el foco en el buscador (se pierde al recrear el HTML)
-  if (vcBuscarFocus) {
-    const inp = document.getElementById('vc-buscar')
-    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length) }
-  }
+    </div>`)
+  // El buscador queda vivo mientras se escribe (ver js/foco.js): el teclado del teléfono no se reinicia.
 }
 
 // Asignar el proveedor sugerido

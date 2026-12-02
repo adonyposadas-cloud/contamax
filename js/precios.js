@@ -86,7 +86,7 @@ window.__preciosBuild = '20260714d'
     // HTML viejo). Y el checklist obligatorio no se puede prender hasta que estén todos.
     const sinCodigo = CAT.filter(r => r.tipo === 'servicio' && !r.comision_codigo)
 
-    root.innerHTML = `
+    window.pintarSinPerderFoco(root, `
       <style>
         #view-precios .pr-t{width:100%;border-collapse:collapse;font-size:13px}
         #view-precios .pr-t th{background:var(--bg,#0d1117);color:var(--text2,#8b949e);text-align:left;padding:9px 10px;
@@ -154,11 +154,12 @@ window.__preciosBuild = '20260714d'
               </div>`).join('')}
           </div>
         </div>` : ''}
-    `
+    `)
 
     const q2 = document.getElementById('pr-q')
     if (q2) {
-      q2.oninput = (e) => { FILTRO = e.target.value; SCROLL_TABLA = 0; render(); const el = document.getElementById('pr-q'); el.focus(); el.selectionStart = el.value.length }
+      // render() deja vivo el buscador (ver js/foco.js): en el teléfono el teclado no se reinicia
+      q2.oninput = (e) => { FILTRO = e.target.value; SCROLL_TABLA = 0; render() }
     }
 
     // Volver exactamente donde estaba

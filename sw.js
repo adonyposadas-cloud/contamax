@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v209-deposito-par-empresa'
+const CACHE_NAME = 'contamax-v210-teclado-buscadores'
 
 self.addEventListener('install', e => {
   self.skipWaiting()

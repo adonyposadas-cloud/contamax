@@ -3012,11 +3012,7 @@
   let _dashQ = ''
   window._cotDashBuscar = (v) => {
     _dashQ = String(v || '')
-    const cur = document.activeElement
-    const pos = cur && cur.id === 'cot-dash-q' ? cur.selectionStart : null
     pintarDashLista()
-    const el = document.getElementById('cot-dash-q')
-    if (el && pos !== null) { el.focus(); el.setSelectionRange(pos, pos) }
   }
   window._cotDashLimpiar = () => { _dashQ = ''; pintarDashLista() }
 
@@ -3108,9 +3104,10 @@
         ${_dashQ ? '<button class="btn btn-ghost" style="font-size:12px;padding:7px 12px" onclick="window._cotDashLimpiar()">Limpiar</button>' : ''}
       </div>`
 
-    list.innerHTML = buscador + (todas.length
+    // Se repinta todo menos el buscador (ver js/foco.js): el teclado del teléfono no se reinicia
+    window.pintarSinPerderFoco(list, buscador + (todas.length
       ? (grupHTML + chkHTML)
-      : '<div style="text-align:center;color:var(--text3,#8b949e);padding:20px">Sin cotizaciones activas</div>')
+      : '<div style="text-align:center;color:var(--text3,#8b949e);padding:20px">Sin cotizaciones activas</div>'))
     startClock()
   }
 
