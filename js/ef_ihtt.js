@@ -307,7 +307,7 @@
       <div class="ef-h" id="ef-h-rec">Historial</div>
       <div class="ef-fil">
         <input class="ef-in q" data-fil="q" placeholder="🔍 Placa, FTT o constancia" value="${esc(FILTRO.q)}" autocomplete="off">
-        <select class="ef-in" data-fil="estado">${[['', 'Emitidas y anuladas'], ['emitida', 'Solo emitidas'], ['anulada', 'Solo anuladas'], ['enviada', 'Por llenar en portal'], ['en_portal', 'En el portal'], ['error', 'Con error'], ['recup', 'Recuperadas del portal']]
+        <select class="ef-in" data-fil="estado">${[['', 'Todas'], ['tablet', 'Emitidas y anuladas (tablet)'], ['emitida', 'Solo emitidas'], ['anulada', 'Solo anuladas'], ['enviada', 'Por llenar en portal'], ['en_portal', 'En el portal'], ['error', 'Con error'], ['recup', 'Recuperadas del portal']]
           .map(([v, l]) => `<option value="${v}" ${FILTRO.estado === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <input class="ef-in" type="date" data-fil="desde" value="${esc(FILTRO.desde)}" title="Desde">
         <input class="ef-in" type="date" data-fil="hasta" value="${esc(FILTRO.hasta)}" title="Hasta">
@@ -374,23 +374,46 @@
     const nada = $('ef-bor-nada'); if (nada) nada.style.display = q && !n ? '' : 'none'
   }
 
-  const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, pdf_comprobante, pdf_constancia, constancia_num, created_at, updated_at'
+  const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, pdf_comprobante, pdf_constancia, constancia_num, emitida_at, created_at, updated_at'
   let NREC = 0   // para que una búsqueda vieja no pise a una nueva
   async function cargarRecientes () {
     const box = $('ef-recientes'); if (!box) return
     const n = ++NREC
     const hay = !!(FILTRO.q || FILTRO.estado || FILTRO.desde || FILTRO.hasta)
-    const esRec = FILTRO.estado === 'recup'
-    let qy = esRec ? sb().from('ef_recuperaciones').select(COLS_REC, { count: 'exact' }) : sb().from('ef_revisiones').select(COLS, { count: 'exact' })
+    // "Todas": las de la tablet (emitidas/anuladas) y las recuperadas del portal,
+    // juntas por orden de carga (emitida_at / lista_at). Se piden las primeras
+    // (página+1)*10 de cada tabla y se mezclan aquí.
+    const modo = FILTRO.estado
     const q = FILTRO.q.trim().replace(/[^A-Za-z0-9-]/g, '')
-    if (q) qy = qy.or(`placa_norm.ilike.%${q.replace(/-/g, '').toUpperCase()}%,revision_ihtt.ilike.%${q}%,constancia_num.ilike.%${q}%`)
-    qy = esRec ? qy.eq('estado', 'lista') : FILTRO.estado ? qy.eq('estado', FILTRO.estado) : qy.in('estado', ['emitida', 'anulada'])
-    if (FILTRO.desde) qy = qy.gte('created_at', new Date(FILTRO.desde + 'T00:00:00').toISOString())
-    if (FILTRO.hasta) qy = qy.lt('created_at', new Date(new Date(FILTRO.hasta + 'T00:00:00').getTime() + 864e5).toISOString())
-    const { data, error, count } = await qy.order('created_at', { ascending: false }).range(PAG * POR_PAG, PAG * POR_PAG + POR_PAG - 1)
+    const desde = FILTRO.desde ? new Date(FILTRO.desde + 'T00:00:00').toISOString() : null
+    const hasta = FILTRO.hasta ? new Date(new Date(FILTRO.hasta + 'T00:00:00').getTime() + 864e5).toISOString() : null
+    const filtrar = (qy, campo) => {
+      if (q) qy = qy.or(`placa_norm.ilike.%${q.replace(/-/g, '').toUpperCase()}%,revision_ihtt.ilike.%${q}%,constancia_num.ilike.%${q}%`)
+      if (desde) qy = qy.gte(campo, desde)
+      if (hasta) qy = qy.lt(campo, hasta)
+      return qy.order(campo, { ascending: false, nullsFirst: false })
+    }
+    // Emitidas/anuladas van por fecha de emisión; las demás (aún en cola) por fecha de creación.
+    const tab = est => filtrar(est.length > 1 ? sb().from('ef_revisiones').select(COLS, { count: 'exact' }).in('estado', est)
+      : sb().from('ef_revisiones').select(COLS, { count: 'exact' }).eq('estado', est[0]),
+      est.every(e => e === 'emitida' || e === 'anulada') ? 'emitida_at' : 'created_at')
+    const recs = () => filtrar(sb().from('ef_recuperaciones').select(COLS_REC, { count: 'exact' }).eq('estado', 'lista'), 'lista_at')
+    const a0 = PAG * POR_PAG, a1 = a0 + POR_PAG - 1
+    let data = [], error = null, count = 0
+    if (modo === '') {
+      const [a, b] = await Promise.all([tab(['emitida', 'anulada']).range(0, a1), recs().range(0, a1)])
+      error = a.error
+      const filas = (a.data || []).map(r => Object.assign(r, { _f: r.emitida_at || r.created_at }))
+        .concat(b.error ? [] : (b.data || []).map(r => Object.assign(r, { _rec: true, _f: r.lista_at || r.created_at })))
+      filas.sort((x, y) => new Date(y._f) - new Date(x._f))
+      data = filas.slice(a0, a1 + 1); count = (a.count || 0) + (b.error ? 0 : (b.count || 0))
+    } else {
+      const r = await (modo === 'recup' ? recs() : tab(modo === 'tablet' ? ['emitida', 'anulada'] : [modo])).range(a0, a1)
+      error = r.error; data = (r.data || []).map(x => Object.assign(x, { _rec: modo === 'recup' })); count = r.count || 0
+    }
     if (n !== NREC || !$('ef-recientes')) return
-    const total = count || 0
-    const h = $('ef-h-rec'); if (h) h.textContent = hay ? `Resultado del filtro (${total})` : `Historial · emitidas y anuladas (${total})`
+    const total = count
+    const h = $('ef-h-rec'); if (h) h.textContent = hay ? `Resultado del filtro (${total})` : `Historial · emitidas y recuperadas (${total})`
     const pag = $('ef-pag')
     if (error) { box.innerHTML = `<div class="ef-card">⚠️ ${esc(error.message)}</div>`; if (pag) pag.innerHTML = ''; return }
     if (!data.length && PAG > 0) { PAG = 0; return cargarRecientes() }   // la página quedó vacía (cambió el filtro)
@@ -399,7 +422,7 @@
       if (pag) pag.innerHTML = ''
       return
     }
-    box.innerHTML = data.map(esRec ? tarjetaRecup : tarjeta).join('')
+    box.innerHTML = data.map(r => r._rec ? tarjetaRecup(r) : tarjeta(r)).join('')
     const paginas = Math.max(1, Math.ceil(total / POR_PAG))
     if (pag) {
       pag.innerHTML = `<div class="ef-pagbar"><span>Mostrando ${PAG * POR_PAG + 1}–${PAG * POR_PAG + data.length} de ${total}</span>
@@ -476,7 +499,7 @@
     return `
       <div class="ef-card ef-row"><div>
         <b class="ef-big" style="font-size:17px">${esc(r.placa)}</b> <small style="color:var(--text3)">recuperada del portal</small><br>
-        <small style="color:var(--text3)">${esc(r.tipo || '')} · pedido por ${esc(r.pedido_por_nombre || '')} · ${fechaCorta(r.created_at)}${r.fecha_inspeccion ? ' · inspección ' + esc(r.fecha_inspeccion) : ''}</small>
+        <small style="color:var(--text3)">${esc(r.tipo || '')} · pedido por ${esc(r.pedido_por_nombre || '')} · ${r.lista_at ? 'recuperada ' + fechaCorta(r.lista_at) : fechaCorta(r.created_at)}${r.fecha_inspeccion ? ' · inspección ' + esc(r.fecha_inspeccion) : ''}</small>
         <div style="font-family:var(--mono);font-size:13px;margin-top:3px">${esc(r.revision_ihtt)}</div>
         ${r.estado === 'error' && r.error_msg ? `<div class="ef-err">${esc(r.error_msg)}</div>` : ''}
         ${r.aviso ? `<div style="color:var(--amber-fg);font-size:12px;margin-top:2px">⚠ ${esc(r.aviso)}</div>` : ''}
