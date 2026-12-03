@@ -194,4 +194,59 @@ begin
   return new;
 end $$;
 
+-- 8) BORRADORES: la revisión se guarda a medias en CONTAMAX (estado 'borrador').
+--    El bot solo toma 'enviada', así que no la ve hasta que alguien la complete y la envíe.
+alter table public.ef_revisiones drop constraint if exists ef_revisiones_estado_check;
+alter table public.ef_revisiones add constraint ef_revisiones_estado_check
+  check (estado in ('borrador', 'enviada', 'en_portal', 'emitida', 'anulada', 'error'));
+-- En borrador todavía puede no tener resultado.
+alter table public.ef_revisiones alter column resultado drop not null;
+alter table public.ef_revisiones drop constraint if exists ef_revisiones_resultado_check;
+alter table public.ef_revisiones add constraint ef_revisiones_resultado_check
+  check (resultado in ('APROBADA', 'RECHAZADA') or (resultado is null and estado = 'borrador'));
+
+drop policy if exists ef_rev_insert on public.ef_revisiones;
+create policy ef_rev_insert on public.ef_revisiones for insert to authenticated
+  with check (ef_puede() and estado in ('borrador', 'enviada') and revision_ihtt is null
+              and realizado_por = (select id from usuarios where auth_user_id = auth.uid())
+              and (reemplaza_id is null or _km_es_admin()));
+
+drop policy if exists ef_rev_update_cola on public.ef_revisiones;
+create policy ef_rev_update_cola on public.ef_revisiones for update to authenticated
+  using (ef_puede() and estado in ('borrador', 'enviada', 'error'))
+  with check (ef_puede() and estado in ('borrador', 'enviada') and revision_ihtt is null and codigo_ihtt is null);
+
+-- Un borrador se puede eliminar; lo demás no.
+grant delete on public.ef_revisiones to authenticated;
+drop policy if exists ef_rev_delete_borrador on public.ef_revisiones;
+create policy ef_rev_delete_borrador on public.ef_revisiones for delete to authenticated
+  using (ef_puede() and estado = 'borrador');
+
+-- El prellenado por placa no usa borradores (pueden estar a medias).
+create or replace function public.ef_ultimo_por_placa(p_placa text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_norm text := regexp_replace(upper(coalesce(p_placa, '')), '[^A-Z0-9]', '', 'g');
+  v_tab  jsonb;
+  v_ihtt jsonb;
+begin
+  if not ef_puede() then raise exception 'Sin permiso para estados físicos'; end if;
+  if length(v_norm) < 6 then return jsonb_build_object('tablet', null, 'ihtt', null); end if;
+
+  select to_jsonb(r) - 'fotos' - 'error_msg' into v_tab
+    from ef_revisiones r
+   where r.placa_norm = v_norm and r.estado not in ('anulada', 'borrador')
+   order by r.created_at desc limit 1;
+
+  select jsonb_build_object('revision', e.revision, 'tipo', e.tipo, 'servicio', e.servicio,
+                            'propietario', e.propietario, 'resultado', e.resultado,
+                            'fecha', e.fecha_subida, 'veces', count(*) over ())
+    into v_ihtt
+    from estados_fisicos e
+   where e.placa_norm = v_norm and e.categoria = 'estado_fisico' and not coalesce(e.descartado, false)
+   order by e.created_at desc limit 1;
+
+  return jsonb_build_object('tablet', v_tab, 'ihtt', v_ihtt);
+end $$;
+
 commit;

@@ -108,7 +108,7 @@
       if (r.estado !== 'emitida') { toast('Solo se corrige una revisión ya emitida', 'error'); renderLista(); return }
       const ya = await sb().from('ef_revisiones').select('id, estado').eq('reemplaza_id', id).neq('estado', 'anulada')
       if (ya.data && ya.data.length) { toast('Esta ya tiene una corrección en curso. Editá esa.', 'error'); renderLista(); return }
-    } else if (!['enviada', 'error'].includes(r.estado)) { toast('Ya no se puede editar: el bot la está llenando o ya se emitió', 'error'); renderLista(); return }
+    } else if (!['borrador', 'enviada', 'error'].includes(r.estado)) { toast('Ya no se puede editar: el bot la está llenando o ya se emitió', 'error'); renderLista(); return }
     const u = r.unidad || {}, dist = {}
     for (const d of (u.distancias || [])) dist[d.eje] = d.valor
     const ed = {
@@ -122,12 +122,12 @@
       resultado: r.resultado || '', observacion: r.observacion || '', constancia: !!r.constancia,
       checklist: Object.fromEntries((r.checklist || []).map(x => [x.id, x.valor])),
       historial: null, creada_en_tablet: r.creada_en_tablet,
-      editando: true, fotos_orig: {},
+      editando: true, fotos_orig: {}, era_borrador: r.estado === 'borrador',
       reemplaza: r.reemplaza_id ? { id: r.reemplaza_id, ihtt: r.reemplaza_ihtt } : null
     }
     if (corregir) {
       // Revisión nueva: otro id, y las fotos de la anterior se reutilizan tal cual (misma ruta).
-      Object.assign(ed, { id: uuid(), editando: false, creada_en_tablet: new Date().toISOString(),
+      Object.assign(ed, { id: uuid(), editando: false, era_borrador: false, creada_en_tablet: new Date().toISOString(),
         reemplaza: { id: r.id, ihtt: r.revision_ihtt } })
     }
     const fotos = {}
@@ -146,6 +146,7 @@
     R = ed; FOTOS = fotos; VISTA = 'form'
     renderForm(); window.scrollTo(0, 0); guardarBorrador()
     toast(corregir ? `Corrección de ${r.revision_ihtt}: cambiá lo que esté mal y enviala.`
+      : R.era_borrador ? `Borrador de ${R.placa}: completalo y tocá Enviar.`
       : 'Editando ' + R.placa + '. Al terminar, tocá "Guardar cambios".')
   }
 
@@ -195,7 +196,7 @@
         .ef-badge{font-size:11px;font-weight:800;padding:3px 8px;border-radius:999px;white-space:nowrap}
         .ef-b-enviada{background:var(--blue-soft);color:var(--blue-fg)} .ef-b-en_portal{background:var(--amber-soft);color:var(--amber-fg)}
         .ef-b-emitida{background:var(--green-soft);color:var(--green-fg)} .ef-b-error{background:var(--red-soft);color:var(--red-fg)}
-        .ef-b-anulada,.ef-b-cola{background:var(--neutral-soft);color:var(--text2)}
+        .ef-b-anulada,.ef-b-cola,.ef-b-borrador{background:var(--neutral-soft);color:var(--text2)}
         .ef-err{color:var(--red-fg);font-size:13px;line-height:1.6;white-space:pre-line}
       </style>
       <div class="ef-wrap" id="ef-root"><div style="text-align:center;padding:40px;color:var(--text3)">Cargando…</div></div>`
@@ -235,11 +236,30 @@
           <small style="color:var(--text3)">${esc(c.row.formulario)}</small>${c.error ? `<div class="ef-err">${esc(c.error)}</div>` : ''}</div>
           <span class="ef-badge ef-b-cola">sin enviar</span></div>`).join('')}
         <button class="btn btn-ghost" style="width:100%" data-act="reintentar">↻ Reintentar envío</button>` : ''}
+      <div id="ef-borradores"></div>
       <div class="ef-h">Últimas enviadas</div>
       <div id="ef-recientes"><div style="color:var(--text3);padding:10px">Cargando…</div></div>`
-    const { data, error } = await sb().from('ef_revisiones')
-      .select('id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, created_at')
-      .order('created_at', { ascending: false }).limit(30)
+    const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, created_at, updated_at'
+    const [bor, rec] = await Promise.all([
+      sb().from('ef_revisiones').select(COLS).eq('estado', 'borrador').order('updated_at', { ascending: false }),
+      sb().from('ef_revisiones').select(COLS).neq('estado', 'borrador').order('created_at', { ascending: false }).limit(30)
+    ])
+    const bbox = $('ef-borradores')
+    if (bbox && bor.data && bor.data.length) {
+      bbox.innerHTML = `<div class="ef-h">Borradores sin enviar (${bor.data.length})</div>` + bor.data.map(r => `
+        <div class="ef-card ef-row"><div>
+          <b class="ef-big" style="font-size:17px">${esc(r.placa)}</b><br>
+          <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · guardado ${new Date(r.updated_at || r.created_at).toLocaleString('es-HN', { dateStyle: 'short', timeStyle: 'short' })}</small>
+          ${r.reemplaza_ihtt ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">🔁 Corrige a ${esc(r.reemplaza_ihtt)}</div>` : ''}
+        </div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
+          <span class="ef-badge ef-b-borrador">borrador</span>
+          <div style="display:flex;gap:6px">
+            <button class="btn btn-ghost" data-act="borrar-borrador" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" style="padding:6px 10px;color:var(--red-fg)" title="Eliminar borrador">🗑</button>
+            <button class="btn btn-gold" data-act="editar" data-id="${esc(r.id)}" style="padding:6px 12px">Continuar</button>
+          </div>
+        </div></div>`).join('')
+    }
+    const { data, error } = rec
     const box = $('ef-recientes'); if (!box) return
     if (error) { box.innerHTML = `<div class="ef-card">⚠️ ${esc(error.message)}</div>`; return }
     if (!data.length) { box.innerHTML = '<div class="ef-card" style="color:var(--text3)">Todavía no hay revisiones enviadas desde la tablet.</div>'; return }
@@ -278,7 +298,8 @@
         <button class="btn btn-ghost" data-act="salir">← Lista</button>
         <button class="btn btn-ghost" data-act="descartar" style="color:var(--red-fg)">${R.editando ? 'Cancelar edición' : 'Descartar'}</button>
       </div>
-      ${R.editando ? `<div class="ef-card" style="border-color:var(--gold, #c9a227)">✏️ <b>Editando una revisión ya enviada.</b>
+      ${R.era_borrador ? `<div class="ef-card">📝 <b>Borrador.</b> Guardalo las veces que querás; al bot le llega solo cuando tocás <b>Enviar</b>.</div>` : ''}
+      ${R.editando && !R.era_borrador ? `<div class="ef-card" style="border-color:var(--gold, #c9a227)">✏️ <b>Editando una revisión ya enviada.</b>
         Los cambios se aplican al tocar <b>Guardar cambios</b>. Si el bot la empieza a llenar antes, ya no se podrá guardar.</div>` : ''}
       ${R.reemplaza ? `<div class="ef-card" style="border-color:var(--red-fg)">🔁 <b>Corrección de ${esc(R.reemplaza.ihtt || 'una revisión emitida')}.</b>
         Se emite una revisión nueva en el portal. La anterior queda marcada como reemplazada; en el portal hay que eliminarla a mano.</div>` : ''}
@@ -298,7 +319,9 @@
 
       ${f ? renderUnidad() + renderChecklist() + renderFotos() + renderResultado() : ''}
       <div class="ef-bar"><div class="msg" id="ef-prog"></div>
-        <button class="btn btn-gold" data-act="enviar" style="padding:14px 22px;font-size:16px" ${f ? '' : 'disabled'}>${R.editando ? 'Guardar cambios' : R.reemplaza ? 'Enviar corrección' : 'Enviar'}</button></div>`
+        <div style="display:flex;gap:8px;flex-shrink:0">
+        ${!R.editando || R.era_borrador ? `<button class="btn btn-ghost" data-act="guardar-borrador" style="padding:14px 14px;font-size:15px" ${f ? '' : 'disabled'}>📝 Guardar borrador</button>` : ''}
+        <button class="btn btn-gold" data-act="enviar" style="padding:14px 22px;font-size:16px" ${f ? '' : 'disabled'}>${R.editando && !R.era_borrador ? 'Guardar cambios' : R.reemplaza ? 'Enviar corrección' : 'Enviar'}</button></div></div>`
     actualizarProgreso()
   }
 
@@ -490,9 +513,16 @@
   }
 
   // ── Envío: cola en la tablet → Supabase ────────────────────────────────────
-  async function enviar () {
-    const fl = faltantes()
-    if (fl.length) { toast('Falta completar: ' + fl.slice(0, 3).join(' · ') + (fl.length > 3 ? ` (+${fl.length - 3})` : ''), 'error'); return }
+  // borrador=true: se guarda en CONTAMAX a medias (estado 'borrador'); el bot no lo
+  // toma hasta que alguien lo abra, lo complete y toque Enviar.
+  async function enviar (borrador) {
+    if (borrador) {
+      const fl = faltantes().filter(x => /^(Placa|Tipo de servicio|Tipo de formulario)/.test(x))
+      if (fl.length) { toast('Para guardar el borrador falta: ' + fl.join(' · '), 'error'); return }
+    } else {
+      const fl = faltantes()
+      if (fl.length) { toast('Falta completar: ' + fl.slice(0, 3).join(' · ') + (fl.length > 3 ? ` (+${fl.length - 3})` : ''), 'error'); return }
+    }
     const f = form(), u = R.unidad
     const marca = buscarPar(C().marcas, u.marca), color = buscarPar(C().colores, u.color)
     const comb = C().combustibles.find(x => x[0] === u.combustible_id) || ['', '']
@@ -500,37 +530,42 @@
     const row = {
       id: R.id, placa: R.placa.trim().toUpperCase(), servicio_id: R.servicio_id, formulario_id: R.formulario_id, formulario: f.d,
       unidad: {
-        marca_id: marca ? marca[0] : '', marca: marca ? marca[1] : '', color_id: color[0], color: color[1], combustible_id: comb[0], combustible: comb[1],
+        // En borrador se guarda lo escrito aunque todavía no coincida con la lista del IHTT.
+        marca_id: marca ? marca[0] : '', marca: marca ? marca[1] : s(u.marca), color_id: color ? color[0] : '', color: color ? color[1] : s(u.color),
+        combustible_id: comb[0], combustible: comb[1],
         modelo: s(u.modelo), anio: s(u.anio), tipo: s(u.tipo), motor: s(u.motor), vin: s(u.vin).toUpperCase(), chasis: s(u.chasis),
-        cilindraje: String(u.cilindraje).trim(), capacidad: String(u.capacidad).trim(),
-        asientos: esBusInt() ? String(u.asientos).trim() : '',
-        largo: esCarga() ? String(u.largo).trim() : '', ancho: esCarga() ? String(u.ancho).trim() : '', alto: esCarga() ? String(u.alto).trim() : '',
-        ejes_id: llevaEjes() ? u.ejes_id : '',
-        distancias: llevaEjes() ? Array.from({ length: Math.max(0, nEjes() - 1) }, (_, i) => ({ eje: i + 2, valor: String(u.distancias[i + 2]).trim() })) : []
+        cilindraje: s(u.cilindraje), capacidad: s(u.capacidad),
+        asientos: esBusInt() ? s(u.asientos) : '',
+        largo: esCarga() ? s(u.largo) : '', ancho: esCarga() ? s(u.ancho) : '', alto: esCarga() ? s(u.alto) : '',
+        ejes_id: llevaEjes() ? s(u.ejes_id) : '',
+        distancias: llevaEjes() ? Array.from({ length: Math.max(0, nEjes() - 1) }, (_, i) => ({ eje: i + 2, valor: s((u.distancias || {})[i + 2]) })) : []
       },
       propietario_rtn: s(R.propietario_rtn), propietario_nombre: s(R.propietario_nombre).toUpperCase(),
-      mecanico_identidad: R.mecanico_identidad.trim(), mecanico_nombre: R.mecanico_nombre.trim().toUpperCase(),
-      resultado: R.resultado, observacion: (R.observacion || '').trim(), constancia: !!R.constancia,
-      checklist: f.cats.flatMap(c => c.it.map(([id]) => ({ id, valor: R.checklist[id] }))),
+      mecanico_identidad: s(R.mecanico_identidad), mecanico_nombre: s(R.mecanico_nombre).toUpperCase(),
+      resultado: R.resultado || null, observacion: s(R.observacion), constancia: !!R.constancia,
+      checklist: f.cats.flatMap(c => c.it.map(([id]) => ({ id, valor: R.checklist[id] == null ? null : R.checklist[id] }))),
       fotos: {},
-      estado: 'enviada', realizado_por: YO.id, realizado_por_nombre: YO.nombre, creada_en_tablet: R.creada_en_tablet
+      estado: borrador ? 'borrador' : 'enviada', realizado_por: YO.id, realizado_por_nombre: YO.nombre, creada_en_tablet: R.creada_en_tablet
     }
     // Fotos: al editar, las que no se tocaron conservan su ruta; las nuevas llevan
     // otro nombre (el bucket no deja reemplazar: la foto original queda como evidencia).
     if (R.reemplaza) { row.reemplaza_id = R.reemplaza.id; row.reemplaza_ihtt = R.reemplaza.ihtt || null }
     const fotos = {}, orig = R.fotos_orig || {}, marca_t = Date.now()
     for (const [id] of f.fotos) {
+      if (!FOTOS[id]) continue   // solo pasa en borrador: la foto todavía no se tomó
       if (orig[id]) { row.fotos[id] = orig[id]; continue }
       row.fotos[id] = R.editando ? `${R.id}/${id}-${marca_t}.jpg` : `${R.id}/${id}.jpg`
       fotos[id] = FOTOS[id].blob
     }
     const editando = !!R.editando
-    await colaPut(R.id, { row, fotos, modo: editando ? 'editar' : 'nueva' })
-    localStorage.setItem(LS_MEC, JSON.stringify({ identidad: row.mecanico_identidad, nombre: row.mecanico_nombre }))
+    // Completar un borrador no cuenta como "editada".
+    await colaPut(R.id, { row, fotos, modo: editando ? 'editar' : 'nueva', marcar_editada: editando && !R.era_borrador && !borrador })
+    if (row.mecanico_identidad && row.mecanico_nombre)
+      localStorage.setItem(LS_MEC, JSON.stringify({ identidad: row.mecanico_identidad, nombre: row.mecanico_nombre }))
     await borradorDel()
     Object.values(FOTOS).forEach(x => URL.revokeObjectURL(x.url))
     R = null; FOTOS = {}; VISTA = 'lista'
-    toast(editando ? 'Guardando cambios…' : 'Guardada en la tablet. Enviando…')
+    toast(borrador ? 'Guardando borrador…' : editando ? 'Guardando cambios…' : 'Guardada en la tablet. Enviando…')
     await renderLista()
     procesarCola()
   }
@@ -539,7 +574,7 @@
   async function procesarCola () {
     if (_enCola) return
     _enCola = true
-    let enviadas = 0
+    let enviadas = 0, borradores = 0
     try {
       for (const item of await colaTodo()) {
         try {
@@ -550,9 +585,10 @@
           }
           if (item.modo === 'editar') {
             const { id, realizado_por, realizado_por_nombre, creada_en_tablet, ...cambios } = item.row
-            const up = await sb().from('ef_revisiones')
-              .update(Object.assign(cambios, { estado: 'enviada', error_msg: null, editado_por_nombre: YO.nombre, editado_at: new Date().toISOString() }))
-              .eq('id', id).in('estado', ['enviada', 'error']).select('id')
+            Object.assign(cambios, { error_msg: null })
+            if (item.marcar_editada !== false) Object.assign(cambios, { editado_por_nombre: YO.nombre, editado_at: new Date().toISOString() })
+            const up = await sb().from('ef_revisiones').update(cambios)
+              .eq('id', id).in('estado', ['borrador', 'enviada', 'error']).select('id')
             if (up.error) throw up.error
             if (!up.data || !up.data.length) {
               // El bot la tomó (o ya se emitió) mientras se editaba: no se pisa.
@@ -564,7 +600,7 @@
             const ins = await sb().from('ef_revisiones').insert(item.row)
             if (ins.error && ins.error.code !== '23505') throw ins.error
           }
-          await colaDel(item.row.id); enviadas++
+          await colaDel(item.row.id); if (item.row.estado === 'borrador') borradores++; else enviadas++
         } catch (e) {
           item.error = (navigator.onLine === false ? 'Sin conexión. ' : '') + (e.message || String(e))
           await colaPut(item.row.id, item)
@@ -572,6 +608,7 @@
       }
     } finally { _enCola = false }
     if (enviadas) toast(`✓ ${enviadas} revisión(es) enviadas`, 'success')
+    if (borradores) toast(`📝 ${borradores} borrador(es) guardado(s) en CONTAMAX`, 'success')
     if (VISTA === 'lista') renderLista()
   }
   window.addEventListener('online', () => { if (YO) procesarCola() })
@@ -580,7 +617,17 @@
   document.addEventListener('click', async ev => {
     const el = ev.target.closest('#view-ef-ihtt [data-act]'); if (!el) return
     const act = el.dataset.act
-    if (act === 'nueva') { R = nuevaRevision(); FOTOS = {}; VISTA = 'form'; renderForm(); return }
+    if (act === 'borrar-borrador') {
+      if (!confirm(`¿Eliminar el borrador de ${el.dataset.placa}? No se puede deshacer.`)) return
+      const del = await sb().from('ef_revisiones').delete().eq('id', el.dataset.id).eq('estado', 'borrador').select('id')
+      if (del.error) toast('No se pudo eliminar: ' + del.error.message, 'error')
+      else if (!del.data || !del.data.length) toast('Ya no es borrador (alguien la envió)', 'error')
+      else toast('Borrador eliminado')
+      renderLista(); return
+    }
+    if (act === 'nueva') {
+      if (R && R.placa && !confirm(`Tenés sin terminar la revisión de ${R.placa}. Si empezás otra, esa se pierde (guardala antes como borrador). ¿Seguir?`)) return
+      R = nuevaRevision(); FOTOS = {}; VISTA = 'form'; renderForm(); return }
     if (act === 'reintentar') { procesarCola(); return }
     if (act === 'editar') {
       if (R && R.placa && R.id !== el.dataset.id &&
@@ -606,7 +653,8 @@
     }
     if (!R) return
     if (act === 'buscar') { buscarHistorial(); return }
-    if (act === 'enviar') { enviar(); return }
+    if (act === 'enviar') { enviar(false); return }
+    if (act === 'guardar-borrador') { enviar(true); return }
     if (act === 'cat') { el.parentElement.classList.toggle('open'); return }
     if (act === 'obs') { R.observacion = el.dataset.v; const t = document.querySelector('#view-ef-ihtt [data-f="observacion"]'); if (t) t.value = R.observacion; guardarBorrador(); return }
     if (act === 'seg') {
