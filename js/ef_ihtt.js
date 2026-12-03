@@ -99,10 +99,16 @@
 
   // Abrir una revisión ya enviada (todavía en cola o con error) para corregirla.
   // Las fotos se bajan del bucket; las que no se cambien no se vuelven a subir.
-  async function editar (id) {
+  // corregir=true: la revisión ya se emitió con un error. Se abre una COPIA (revisión
+  // nueva) para emitir otra en el portal; la anterior queda como reemplazada.
+  async function editar (id, corregir) {
     const { data: r, error } = await sb().from('ef_revisiones').select('*').eq('id', id).single()
     if (error || !r) { toast('No se pudo abrir: ' + ((error && error.message) || 'no existe'), 'error'); return }
-    if (!['enviada', 'error'].includes(r.estado)) { toast('Ya no se puede editar: el bot la está llenando o ya se emitió', 'error'); renderLista(); return }
+    if (corregir) {
+      if (r.estado !== 'emitida') { toast('Solo se corrige una revisión ya emitida', 'error'); renderLista(); return }
+      const ya = await sb().from('ef_revisiones').select('id, estado').eq('reemplaza_id', id).neq('estado', 'anulada')
+      if (ya.data && ya.data.length) { toast('Esta ya tiene una corrección en curso. Editá esa.', 'error'); renderLista(); return }
+    } else if (!['enviada', 'error'].includes(r.estado)) { toast('Ya no se puede editar: el bot la está llenando o ya se emitió', 'error'); renderLista(); return }
     const u = r.unidad || {}, dist = {}
     for (const d of (u.distancias || [])) dist[d.eje] = d.valor
     const ed = {
@@ -116,7 +122,13 @@
       resultado: r.resultado || '', observacion: r.observacion || '', constancia: !!r.constancia,
       checklist: Object.fromEntries((r.checklist || []).map(x => [x.id, x.valor])),
       historial: null, creada_en_tablet: r.creada_en_tablet,
-      editando: true, fotos_orig: {}
+      editando: true, fotos_orig: {},
+      reemplaza: r.reemplaza_id ? { id: r.reemplaza_id, ihtt: r.reemplaza_ihtt } : null
+    }
+    if (corregir) {
+      // Revisión nueva: otro id, y las fotos de la anterior se reutilizan tal cual (misma ruta).
+      Object.assign(ed, { id: uuid(), editando: false, creada_en_tablet: new Date().toISOString(),
+        reemplaza: { id: r.id, ihtt: r.revision_ihtt } })
     }
     const fotos = {}
     try {
@@ -133,7 +145,8 @@
     Object.values(FOTOS).forEach(x => URL.revokeObjectURL(x.url))
     R = ed; FOTOS = fotos; VISTA = 'form'
     renderForm(); window.scrollTo(0, 0); guardarBorrador()
-    toast('Editando ' + R.placa + '. Al terminar, tocá "Guardar cambios".')
+    toast(corregir ? `Corrección de ${r.revision_ihtt}: cambiá lo que esté mal y enviala.`
+      : 'Editando ' + R.placa + '. Al terminar, tocá "Guardar cambios".')
   }
 
   // ── Vista ──────────────────────────────────────────────────────────────────
@@ -199,6 +212,8 @@
     procesarCola()
   }
 
+  const esAdmin = () => !!YO && ['admin', 'super_admin'].includes(YO.rol)
+
   async function cargarYo () {
     const { data: { user } } = await sb().auth.getUser()
     if (!user) throw new Error('Sesión no iniciada')
@@ -223,7 +238,7 @@
       <div class="ef-h">Últimas enviadas</div>
       <div id="ef-recientes"><div style="color:var(--text3);padding:10px">Cargando…</div></div>`
     const { data, error } = await sb().from('ef_revisiones')
-      .select('id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, created_at')
+      .select('id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, created_at')
       .order('created_at', { ascending: false }).limit(30)
     const box = $('ef-recientes'); if (!box) return
     if (error) { box.innerHTML = `<div class="ef-card">⚠️ ${esc(error.message)}</div>`; return }
@@ -235,10 +250,13 @@
         <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · ${new Date(r.created_at).toLocaleString('es-HN', { dateStyle: 'short', timeStyle: 'short' })}</small>
         ${r.revision_ihtt ? `<div style="font-family:var(--mono);font-size:13px;margin-top:3px">${esc(r.revision_ihtt)}</div>` : ''}
         ${r.estado === 'error' && r.error_msg ? `<div class="ef-err">${esc(r.error_msg)}</div>` : ''}
+        ${r.reemplaza_ihtt ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">🔁 Corrige a ${esc(r.reemplaza_ihtt)}</div>` : ''}
+        ${r.reemplazada_por_ihtt ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">Reemplazada por ${esc(r.reemplazada_por_ihtt)}</div>` : ''}
         ${r.editado_por_nombre ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">✏️ Editada por ${esc(r.editado_por_nombre)}</div>` : ''}
       </div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
         <span class="ef-badge ef-b-${esc(r.estado)}">${esc(LBL[r.estado] || r.estado)}</span>
         ${['enviada', 'error'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="editar" data-id="${esc(r.id)}" style="padding:6px 12px">✏️ Editar</button>` : ''}
+        ${r.estado === 'emitida' && esAdmin() ? `<button class="btn btn-ghost" data-act="corregir" data-id="${esc(r.id)}" style="padding:6px 12px">🔁 Corregir</button>` : ''}
       </div></div>`).join('')
   }
 
@@ -262,6 +280,8 @@
       </div>
       ${R.editando ? `<div class="ef-card" style="border-color:var(--gold, #c9a227)">✏️ <b>Editando una revisión ya enviada.</b>
         Los cambios se aplican al tocar <b>Guardar cambios</b>. Si el bot la empieza a llenar antes, ya no se podrá guardar.</div>` : ''}
+      ${R.reemplaza ? `<div class="ef-card" style="border-color:var(--red-fg)">🔁 <b>Corrección de ${esc(R.reemplaza.ihtt || 'una revisión emitida')}.</b>
+        Se emite una revisión nueva en el portal. La anterior queda marcada como reemplazada; en el portal hay que eliminarla a mano.</div>` : ''}
 
       <div class="ef-h">1 · Placa y tipo de revisión</div>
       <div class="ef-card">
@@ -278,7 +298,7 @@
 
       ${f ? renderUnidad() + renderChecklist() + renderFotos() + renderResultado() : ''}
       <div class="ef-bar"><div class="msg" id="ef-prog"></div>
-        <button class="btn btn-gold" data-act="enviar" style="padding:14px 22px;font-size:16px" ${f ? '' : 'disabled'}>${R.editando ? 'Guardar cambios' : 'Enviar'}</button></div>`
+        <button class="btn btn-gold" data-act="enviar" style="padding:14px 22px;font-size:16px" ${f ? '' : 'disabled'}>${R.editando ? 'Guardar cambios' : R.reemplaza ? 'Enviar corrección' : 'Enviar'}</button></div>`
     actualizarProgreso()
   }
 
@@ -497,7 +517,8 @@
     }
     // Fotos: al editar, las que no se tocaron conservan su ruta; las nuevas llevan
     // otro nombre (el bucket no deja reemplazar: la foto original queda como evidencia).
-    const fotos = {}, orig = R.editando ? (R.fotos_orig || {}) : {}, marca_t = Date.now()
+    if (R.reemplaza) { row.reemplaza_id = R.reemplaza.id; row.reemplaza_ihtt = R.reemplaza.ihtt || null }
+    const fotos = {}, orig = R.fotos_orig || {}, marca_t = Date.now()
     for (const [id] of f.fotos) {
       if (orig[id]) { row.fotos[id] = orig[id]; continue }
       row.fotos[id] = R.editando ? `${R.id}/${id}-${marca_t}.jpg` : `${R.id}/${id}.jpg`
@@ -566,6 +587,13 @@
           !confirm(`Tenés sin terminar la revisión de ${R.placa}. Si abrís otra, esa se pierde. ¿Seguir?`)) return
       el.disabled = true; el.textContent = 'Abriendo…'
       await editar(el.dataset.id)
+      return
+    }
+    if (act === 'corregir') {
+      if (R && R.placa && !confirm(`Tenés sin terminar la revisión de ${R.placa}. Si abrís otra, esa se pierde. ¿Seguir?`)) return
+      if (!confirm('Se va a preparar una revisión NUEVA con estos datos para emitirla otra vez en el portal. La anterior queda como reemplazada. ¿Seguir?')) return
+      el.disabled = true; el.textContent = 'Abriendo…'
+      await editar(el.dataset.id, true)
       return
     }
     if (act === 'salir') { VISTA = 'lista'; renderLista(); return }   // el borrador queda guardado

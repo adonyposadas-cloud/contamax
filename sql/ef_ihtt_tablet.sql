@@ -163,4 +163,35 @@ drop trigger if exists ef_revisiones_proteger on public.ef_revisiones;
 create trigger ef_revisiones_proteger before update on public.ef_revisiones
   for each row execute function public.ef_revisiones_proteger();
 
+-- 7) Corregir una revisión YA EMITIDA: se envía una revisión nueva que la
+--    reemplaza (solo administración). Cuando el bot emite la nueva, marca la
+--    anterior como 'anulada' con el número que la reemplazó.
+alter table public.ef_revisiones add column if not exists reemplaza_id uuid references public.ef_revisiones(id);
+alter table public.ef_revisiones add column if not exists reemplaza_ihtt text;
+alter table public.ef_revisiones add column if not exists reemplazada_por_ihtt text;
+-- Una sola corrección viva por revisión.
+create unique index if not exists ef_revisiones_reemplaza_uq on public.ef_revisiones (reemplaza_id)
+  where reemplaza_id is not null and estado <> 'anulada';
+
+drop policy if exists ef_rev_insert on public.ef_revisiones;
+create policy ef_rev_insert on public.ef_revisiones for insert to authenticated
+  with check (ef_puede() and estado = 'enviada' and revision_ihtt is null
+              and realizado_por = (select id from usuarios where auth_user_id = auth.uid())
+              and (reemplaza_id is null or _km_es_admin()));
+
+-- Al editar desde la tablet tampoco se cambia a cuál revisión corrige.
+create or replace function public.ef_revisiones_proteger() returns trigger
+language plpgsql as $$
+begin
+  if auth.role() = 'authenticated' and not _km_es_admin() then
+    new.realizado_por        := old.realizado_por;
+    new.realizado_por_nombre := old.realizado_por_nombre;
+    new.creada_en_tablet     := old.creada_en_tablet;
+    new.created_at           := old.created_at;
+    new.reemplaza_id         := old.reemplaza_id;
+    new.reemplaza_ihtt       := old.reemplaza_ihtt;
+  end if;
+  return new;
+end $$;
+
 commit;
