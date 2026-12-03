@@ -149,7 +149,7 @@ create policy ef_rev_update_cola on public.ef_revisiones for update to authentic
 
 -- Al editar desde la tablet no se cambia quién la hizo ni cuándo.
 create or replace function public.ef_revisiones_proteger() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = public as $$
 begin
   if auth.role() = 'authenticated' and not _km_es_admin() then
     new.realizado_por        := old.realizado_por;
@@ -180,8 +180,10 @@ create policy ef_rev_insert on public.ef_revisiones for insert to authenticated
               and (reemplaza_id is null or _km_es_admin()));
 
 -- Al editar desde la tablet tampoco se cambia a cuál revisión corrige.
+-- security definer: el bot (service_role) no puede ejecutar _km_es_admin() y sin
+-- esto cualquier cambio del bot fallaba con "permission denied for function _km_es_admin".
 create or replace function public.ef_revisiones_proteger() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = public as $$
 begin
   if auth.role() = 'authenticated' and not _km_es_admin() then
     new.realizado_por        := old.realizado_por;
