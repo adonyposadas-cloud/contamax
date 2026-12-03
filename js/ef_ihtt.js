@@ -79,6 +79,31 @@
     const t = String(texto || '').trim().toUpperCase()
     return t ? lista.find(p => p[1].toUpperCase() === t) : null
   }
+  // Parecidos en la lista del IHTT: la boleta del IP a veces trae el nombre cortado
+  // ("BLANCO ROJO AMA N" → "BLANCO ROJO AMA NAR"). Cada palabra escrita tiene que ser
+  // el comienzo de una palabra del catálogo, en el mismo orden.
+  const norm = t => String(t || '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Z0-9]+/g, ' ').trim()
+  function parecidos (lista, texto, max = 6) {
+    const pals = norm(texto).split(' ').filter(Boolean)
+    if (!pals.length) return []
+    const vistos = new Set(), out = []
+    for (const p of lista) {
+      if (vistos.has(p[1])) continue
+      const w = norm(p[1]).split(' '); let i = 0
+      for (const x of w) if (i < pals.length && x.startsWith(pals[i])) i++
+      if (i === pals.length || norm(p[1]).replace(/ /g, '').startsWith(pals.join(''))) { vistos.add(p[1]); out.push(p[1]); if (out.length >= max) break }
+    }
+    return out
+  }
+  function sugHtml (path) {
+    const lista = path === 'unidad.marca' ? C().marcas : C().colores
+    const v = path.split('.').reduce((o, k) => (o || {})[k], R)
+    if (!String(v || '').trim() || buscarPar(lista, v)) return ''
+    const ps = parecidos(lista, v)
+    return `<div class="ef-sug" style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+      <small style="color:var(--red-fg)">${ps.length ? 'No está igual en el IHTT. ¿Es alguno de estos?' : 'No está en la lista del IHTT. Probá escribir menos (ej. solo la primera palabra).'}</small>
+      ${ps.map(x => `<button type="button" class="btn btn-ghost" data-act="sug" data-f="${path}" data-v="${esc(x)}" style="padding:5px 10px;font-size:13px">${esc(x)}</button>`).join('')}</div>`
+  }
   const lblCapacidad = () => esCarga() ? 'Capacidad en KG' : (R.formulario_id === 'FRV-03' ? 'Capacidad en libras' : 'Capacidad de personas')
   const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
     : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16) }))
@@ -355,7 +380,7 @@
       <div class="ef-h">2 · Datos que el IHTT no trae</div>
       <div class="ef-card"><div class="ef-grid">
         ${campo('unidad.vin', 'VIN', true, 'autocapitalize="characters"')}
-        <div class="ef-f"><label class="req">Color</label><input class="ef-in" data-f="unidad.color" list="ef-dl-colores" value="${esc(u.color)}" autocapitalize="characters"></div>
+        <div class="ef-f"><label class="req">Color</label><input class="ef-in${sugHtml('unidad.color') ? ' bad' : ''}" data-f="unidad.color" list="ef-dl-colores" value="${esc(u.color)}" autocapitalize="characters"><div data-sug="unidad.color" data-k="${esc(u.color)}">${sugHtml('unidad.color')}</div></div>
         ${campo('unidad.cilindraje', 'Cilindraje', true, 'inputmode="numeric"')}
         ${campo('unidad.capacidad', lblCapacidad(), true, 'inputmode="numeric"')}
         ${esBusInt() ? campo('unidad.asientos', 'Número de asientos', true, 'inputmode="numeric"') : ''}
@@ -367,7 +392,7 @@
         <summary style="cursor:pointer;font-weight:700;padding:2px 0">Solo si el IHTT no los trae
           <small style="display:block;font-weight:400;color:var(--text3);margin-top:3px">Marca, modelo, año, motor, chasis y propietario los pone el portal solo con la placa. Llenalos únicamente si el vehículo es nuevo en el IHTT.</small></summary>
         <div class="ef-grid" style="margin-top:12px">
-        <div class="ef-f"><label>Marca</label><input class="ef-in" data-f="unidad.marca" list="ef-dl-marcas" value="${esc(u.marca)}" autocapitalize="characters"></div>
+        <div class="ef-f"><label>Marca</label><input class="ef-in${sugHtml('unidad.marca') ? ' bad' : ''}" data-f="unidad.marca" list="ef-dl-marcas" value="${esc(u.marca)}" autocapitalize="characters"><div data-sug="unidad.marca" data-k="${esc(u.marca)}">${sugHtml('unidad.marca')}</div></div>
         ${campo('unidad.modelo', 'Modelo', false)}
         <div class="ef-f"><label>Año</label><select class="ef-in" data-f="unidad.anio"><option value="">Seleccione</option>
           ${c.anios.map(a => `<option ${String(a) === String(u.anio) ? 'selected' : ''}>${a}</option>`).join('')}</select></div>
@@ -406,7 +431,7 @@
     return `<div class="ef-h">4 · Fotografías (${f.fotos.length})</div>
       <div class="ef-card">${f.fotos.map(([id, d], i) => `
         <div class="ef-foto">
-          ${FOTOS[id] ? `<img src="${FOTOS[id].url}" alt="">` : '<div class="ph">📷</div>'}
+          ${FOTOS[id] ? `<img src="${FOTOS[id].url}" alt="${esc(d)}" data-act="ver-foto" data-foto-id="${id}" data-titulo="${i + 1}. ${esc(d)}" style="cursor:zoom-in">` : '<div class="ph">📷</div>'}
           <span>${i + 1}. ${esc(d)}</span>
           <label class="btn ${FOTOS[id] ? 'btn-ghost' : 'btn-gold'}" style="cursor:pointer">${FOTOS[id] ? 'Cambiar' : 'Tomar'}
             <input type="file" accept="image/*" capture="environment" data-foto="${id}" style="display:none"></label>
@@ -613,10 +638,14 @@
   }
   window.addEventListener('online', () => { if (YO) procesarCola() })
 
+  function cerrarFoto () { const m = $('ef-modal-foto'); if (m) m.remove() }
+  document.addEventListener('keydown', ev => { if (ev.key === 'Escape') cerrarFoto() })
+
   // ── Eventos (delegados en la vista) ─────────────────────────────────────────
   document.addEventListener('click', async ev => {
     const el = ev.target.closest('#view-ef-ihtt [data-act]'); if (!el) return
     const act = el.dataset.act
+    if (act === 'cerrar-foto') { cerrarFoto(); return }
     if (act === 'borrar-borrador') {
       if (!confirm(`¿Eliminar el borrador de ${el.dataset.placa}? No se puede deshacer.`)) return
       const del = await sb().from('ef_revisiones').delete().eq('id', el.dataset.id).eq('estado', 'borrador').select('id')
@@ -657,6 +686,27 @@
     if (act === 'guardar-borrador') { enviar(true); return }
     if (act === 'cat') { el.parentElement.classList.toggle('open'); return }
     if (act === 'obs') { R.observacion = el.dataset.v; const t = document.querySelector('#view-ef-ihtt [data-f="observacion"]'); if (t) t.value = R.observacion; guardarBorrador(); return }
+    if (act === 'sug') {
+      setPath(el.dataset.f, el.dataset.v)
+      const inp = document.querySelector(`#view-ef-ihtt input[data-f="${el.dataset.f}"]`)
+      if (inp) { inp.value = el.dataset.v; inp.classList.remove('bad') }
+      const box = document.querySelector(`#view-ef-ihtt [data-sug="${el.dataset.f}"]`); if (box) { box.innerHTML = ''; box.dataset.k = el.dataset.v }
+      actualizarProgreso(); guardarBorrador(); return
+    }
+    if (act === 'ver-foto') {
+      const f = FOTOS[el.dataset.fotoId]; if (!f) return
+      cerrarFoto()
+      const m = document.createElement('div')
+      m.id = 'ef-modal-foto'
+      m.setAttribute('data-act', 'cerrar-foto')
+      m.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px;touch-action:pinch-zoom'
+      m.innerHTML = `<div style="position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:12px 14px;color:#fff;font-weight:600">
+          <span>${esc(el.dataset.titulo || '')}</span>
+          <button type="button" data-act="cerrar-foto" style="background:rgba(255,255,255,.15);color:#fff;border:0;border-radius:50%;width:44px;height:44px;font-size:22px;cursor:pointer">✕</button></div>
+        <img src="${f.url}" alt="" style="max-width:100%;max-height:calc(100% - 70px);object-fit:contain;border-radius:6px;margin-top:40px">`
+      $('view-ef-ihtt').appendChild(m)
+      return
+    }
     if (act === 'seg') {
       setPath(el.dataset.f, el.dataset.v)
       if (el.dataset.f === 'servicio_id') R.formulario_id = ''
@@ -709,6 +759,10 @@
       const par = buscarPar(el.dataset.f === 'unidad.marca' ? C().marcas : C().colores, el.value)
       el.classList.toggle('bad', !!el.value && !par)
       if (par) { el.value = par[1]; setPath(el.dataset.f, par[1]) }
+      const box = document.querySelector(`#view-ef-ihtt [data-sug="${el.dataset.f}"]`)
+      // Solo si cambió el texto: si no, al tocar una sugerencia el "change" del campo
+      // (que salta al perder el foco) borraba el botón antes de que llegara el clic.
+      if (box && box.dataset.k !== el.value) { box.innerHTML = sugHtml(el.dataset.f); box.dataset.k = el.value }
     }
     actualizarProgreso(); guardarBorrador()
   })

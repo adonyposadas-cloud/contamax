@@ -11,13 +11,17 @@
 -- ═══════════════════════════════════════════════════════════════
 begin;
 
--- 1) Quién puede usar el módulo: mecánicos, jefe de pista y administración.
+-- 1) Quién puede usar el módulo: mecánicos, jefe de pista, administración y a quien
+--    se le haya marcado "Estado físico IHTT" en Usuarios.
 create or replace function public.ef_puede() returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (select 1 from usuarios
                   where auth_user_id = auth.uid()
                     and coalesce(activo, true)
-                    and rol in ('super_admin', 'admin', 'mecanico', 'jefe_pista'));
+                    and (rol in ('super_admin', 'admin', 'mecanico', 'jefe_pista')
+                         -- o a quien se le marcó el módulo en Usuarios (ej. Aux. Contable)
+                         or (jsonb_typeof(permisos_modulos) = 'array'
+                             and permisos_modulos ? 'nav-ef-ihtt')));
 $$;
 revoke all on function public.ef_puede() from public, anon;
 grant execute on function public.ef_puede() to authenticated;
