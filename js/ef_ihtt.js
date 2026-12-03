@@ -32,7 +32,7 @@
   let R = null         // revisión en edición
   let FOTOS = {}       // fotoId → { blob, url }
   let VISTA = 'lista'
-  const FILTRO = { q: '', estado: '', desde: '', hasta: '' }   // filtro de la lista (se mantiene al volver)
+  const FILTRO = { q: '', estado: '', desde: '', hasta: '', bor: '' }   // filtro de la lista (se mantiene al volver)
 
   // ── IndexedDB: cola de envíos y borrador (con las fotos) ────────────────────
   const DB_NAME = 'ef_ihtt', DB_VER = 1
@@ -281,8 +281,12 @@
     const bor = await sb().from('ef_revisiones').select(COLS).eq('estado', 'borrador').order('updated_at', { ascending: false })
     const bbox = $('ef-borradores')
     if (bbox && bor.data && bor.data.length) {
-      bbox.innerHTML = `<div class="ef-h">Borradores sin enviar (${bor.data.length})</div>` + bor.data.map(r => `
-        <div class="ef-card ef-row"><div>
+      // Con más de 5 borradores sale un buscador (placa o quien la hizo); filtra en la misma pantalla.
+      bbox.innerHTML = `<div class="ef-h">Borradores sin enviar (<span id="ef-bor-n">${bor.data.length}</span>)</div>` +
+        (bor.data.length > 5 ? `<input class="ef-in" data-fil="bor" placeholder="🔍 Buscar borrador por placa o quién lo hizo" value="${esc(FILTRO.bor)}" autocomplete="off" style="padding:9px 10px;font-size:14px;margin-bottom:10px">
+          <div id="ef-bor-nada" class="ef-card" style="color:var(--text3);display:none">Ningún borrador con esa búsqueda.</div>` : '') +
+        bor.data.map(r => `
+        <div class="ef-card ef-row" data-bor="${esc(norm((r.placa || '') + ' ' + (r.realizado_por_nombre || '') + ' ' + (r.reemplaza_ihtt || '')))}"><div>
           <b class="ef-big" style="font-size:17px">${esc(r.placa)}</b><br>
           <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · guardado ${new Date(r.updated_at || r.created_at).toLocaleString('es-HN', { dateStyle: 'short', timeStyle: 'short' })}</small>
           ${r.reemplaza_ihtt ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">🔁 Corrige a ${esc(r.reemplaza_ihtt)}</div>` : ''}
@@ -294,7 +298,18 @@
           </div>
         </div></div>`).join('')
     }
+    filtrarBorradores()
     await cargarRecientes()
+  }
+
+  function filtrarBorradores () {
+    const cards = document.querySelectorAll('#ef-borradores [data-bor]')
+    const inp = document.querySelector('#ef-borradores [data-fil="bor"]')
+    const q = inp ? norm(FILTRO.bor).replace(/\s+/g, '') : ''
+    let n = 0
+    cards.forEach(c => { const ok = !q || c.dataset.bor.replace(/\s+/g, '').includes(q); c.style.display = ok ? '' : 'none'; if (ok) n++ })
+    const nb = $('ef-bor-n'); if (nb) nb.textContent = q ? `${n} de ${cards.length}` : cards.length
+    const nada = $('ef-bor-nada'); if (nada) nada.style.display = q && !n ? '' : 'none'
   }
 
   const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, pdf_comprobante, pdf_constancia, constancia_num, created_at, updated_at'
@@ -779,6 +794,7 @@
   function cambioFiltro (ev) {
     const el = ev.target.closest('#view-ef-ihtt [data-fil]'); if (!el) return false
     FILTRO[el.dataset.fil] = el.value
+    if (el.dataset.fil === 'bor') { filtrarBorradores(); return true }
     clearTimeout(TFIL); TFIL = setTimeout(cargarRecientes, el.dataset.fil === 'q' ? 350 : 0)
     return true
   }
