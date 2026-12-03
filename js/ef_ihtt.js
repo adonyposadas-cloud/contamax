@@ -465,7 +465,8 @@
       const r2 = await sb().rpc('ef_ihtt_por_placa', { p_placa: R.placa })
       if (!r2.error) { R.historial.lista = r2.data || []; const y = window.scrollY; renderForm(); window.scrollTo(0, y) }
     } else {
-      if (CONSULTA.placa) { const r2 = await sb().rpc('ef_ihtt_por_placa', { p_placa: CONSULTA.placa }); if (!r2.error) CONSULTA.lista = r2.data || [] }
+      // Ya se pidió: la consulta se limpia (lo pedido queda abajo en "PDF pedidos al bot").
+      CONSULTA.placa = ''; CONSULTA.lista = null
       const y = window.scrollY; await renderLista(); window.scrollTo(0, y)
     }
   }
