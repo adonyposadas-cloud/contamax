@@ -97,6 +97,45 @@
     }
   }
 
+  // Abrir una revisión ya enviada (todavía en cola o con error) para corregirla.
+  // Las fotos se bajan del bucket; las que no se cambien no se vuelven a subir.
+  async function editar (id) {
+    const { data: r, error } = await sb().from('ef_revisiones').select('*').eq('id', id).single()
+    if (error || !r) { toast('No se pudo abrir: ' + ((error && error.message) || 'no existe'), 'error'); return }
+    if (!['enviada', 'error'].includes(r.estado)) { toast('Ya no se puede editar: el bot la está llenando o ya se emitió', 'error'); renderLista(); return }
+    const u = r.unidad || {}, dist = {}
+    for (const d of (u.distancias || [])) dist[d.eje] = d.valor
+    const ed = {
+      id: r.id, placa: r.placa, servicio_id: r.servicio_id, formulario_id: r.formulario_id,
+      unidad: { marca: u.marca || '', modelo: u.modelo || '', anio: u.anio || '', tipo: u.tipo || '', color: u.color || '',
+        combustible_id: u.combustible_id || '', motor: u.motor || '', vin: u.vin || '', chasis: u.chasis || '',
+        cilindraje: u.cilindraje || '', capacidad: u.capacidad || '', asientos: u.asientos || '',
+        alto: u.alto || '', ancho: u.ancho || '', largo: u.largo || '', ejes_id: u.ejes_id || '', distancias: dist },
+      propietario_rtn: r.propietario_rtn || '', propietario_nombre: r.propietario_nombre || '',
+      mecanico_identidad: r.mecanico_identidad || '', mecanico_nombre: r.mecanico_nombre || '',
+      resultado: r.resultado || '', observacion: r.observacion || '', constancia: !!r.constancia,
+      checklist: Object.fromEntries((r.checklist || []).map(x => [x.id, x.valor])),
+      historial: null, creada_en_tablet: r.creada_en_tablet,
+      editando: true, fotos_orig: {}
+    }
+    const fotos = {}
+    try {
+      for (const [fid, path] of Object.entries(r.fotos || {})) {
+        const dl = await sb().storage.from(BUCKET).download(path)
+        if (dl.error) throw dl.error
+        fotos[fid] = { blob: dl.data, url: URL.createObjectURL(dl.data) }
+        ed.fotos_orig[fid] = path
+      }
+    } catch (e) {
+      Object.values(fotos).forEach(x => URL.revokeObjectURL(x.url))
+      toast('No se pudieron bajar las fotos: ' + (e.message || e), 'error'); return
+    }
+    Object.values(FOTOS).forEach(x => URL.revokeObjectURL(x.url))
+    R = ed; FOTOS = fotos; VISTA = 'form'
+    renderForm(); window.scrollTo(0, 0); guardarBorrador()
+    toast('Editando ' + R.placa + '. Al terminar, tocá "Guardar cambios".')
+  }
+
   // ── Vista ──────────────────────────────────────────────────────────────────
   window.initEfIhtt = async function () {
     const v = $('view-ef-ihtt')
@@ -184,7 +223,7 @@
       <div class="ef-h">Últimas enviadas</div>
       <div id="ef-recientes"><div style="color:var(--text3);padding:10px">Cargando…</div></div>`
     const { data, error } = await sb().from('ef_revisiones')
-      .select('id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, created_at')
+      .select('id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, created_at')
       .order('created_at', { ascending: false }).limit(30)
     const box = $('ef-recientes'); if (!box) return
     if (error) { box.innerHTML = `<div class="ef-card">⚠️ ${esc(error.message)}</div>`; return }
@@ -196,7 +235,11 @@
         <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · ${new Date(r.created_at).toLocaleString('es-HN', { dateStyle: 'short', timeStyle: 'short' })}</small>
         ${r.revision_ihtt ? `<div style="font-family:var(--mono);font-size:13px;margin-top:3px">${esc(r.revision_ihtt)}</div>` : ''}
         ${r.estado === 'error' && r.error_msg ? `<div class="ef-err">${esc(r.error_msg)}</div>` : ''}
-      </div><span class="ef-badge ef-b-${esc(r.estado)}">${esc(LBL[r.estado] || r.estado)}</span></div>`).join('')
+        ${r.editado_por_nombre ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">✏️ Editada por ${esc(r.editado_por_nombre)}</div>` : ''}
+      </div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
+        <span class="ef-badge ef-b-${esc(r.estado)}">${esc(LBL[r.estado] || r.estado)}</span>
+        ${['enviada', 'error'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="editar" data-id="${esc(r.id)}" style="padding:6px 12px">✏️ Editar</button>` : ''}
+      </div></div>`).join('')
   }
 
   // ── FORMULARIO ─────────────────────────────────────────────────────────────
@@ -215,8 +258,10 @@
     root.innerHTML = `
       <div class="ef-row" style="margin:4px 0 6px">
         <button class="btn btn-ghost" data-act="salir">← Lista</button>
-        <button class="btn btn-ghost" data-act="descartar" style="color:var(--red-fg)">Descartar</button>
+        <button class="btn btn-ghost" data-act="descartar" style="color:var(--red-fg)">${R.editando ? 'Cancelar edición' : 'Descartar'}</button>
       </div>
+      ${R.editando ? `<div class="ef-card" style="border-color:var(--gold, #c9a227)">✏️ <b>Editando una revisión ya enviada.</b>
+        Los cambios se aplican al tocar <b>Guardar cambios</b>. Si el bot la empieza a llenar antes, ya no se podrá guardar.</div>` : ''}
 
       <div class="ef-h">1 · Placa y tipo de revisión</div>
       <div class="ef-card">
@@ -233,7 +278,7 @@
 
       ${f ? renderUnidad() + renderChecklist() + renderFotos() + renderResultado() : ''}
       <div class="ef-bar"><div class="msg" id="ef-prog"></div>
-        <button class="btn btn-gold" data-act="enviar" style="padding:14px 22px;font-size:16px" ${f ? '' : 'disabled'}>Enviar</button></div>`
+        <button class="btn btn-gold" data-act="enviar" style="padding:14px 22px;font-size:16px" ${f ? '' : 'disabled'}>${R.editando ? 'Guardar cambios' : 'Enviar'}</button></div>`
     actualizarProgreso()
   }
 
@@ -447,16 +492,24 @@
       mecanico_identidad: R.mecanico_identidad.trim(), mecanico_nombre: R.mecanico_nombre.trim().toUpperCase(),
       resultado: R.resultado, observacion: (R.observacion || '').trim(), constancia: !!R.constancia,
       checklist: f.cats.flatMap(c => c.it.map(([id]) => ({ id, valor: R.checklist[id] }))),
-      fotos: Object.fromEntries(f.fotos.map(([id]) => [id, `${R.id}/${id}.jpg`])),
+      fotos: {},
       estado: 'enviada', realizado_por: YO.id, realizado_por_nombre: YO.nombre, creada_en_tablet: R.creada_en_tablet
     }
-    const fotos = Object.fromEntries(f.fotos.map(([id]) => [id, FOTOS[id].blob]))
-    await colaPut(R.id, { row, fotos })
+    // Fotos: al editar, las que no se tocaron conservan su ruta; las nuevas llevan
+    // otro nombre (el bucket no deja reemplazar: la foto original queda como evidencia).
+    const fotos = {}, orig = R.editando ? (R.fotos_orig || {}) : {}, marca_t = Date.now()
+    for (const [id] of f.fotos) {
+      if (orig[id]) { row.fotos[id] = orig[id]; continue }
+      row.fotos[id] = R.editando ? `${R.id}/${id}-${marca_t}.jpg` : `${R.id}/${id}.jpg`
+      fotos[id] = FOTOS[id].blob
+    }
+    const editando = !!R.editando
+    await colaPut(R.id, { row, fotos, modo: editando ? 'editar' : 'nueva' })
     localStorage.setItem(LS_MEC, JSON.stringify({ identidad: row.mecanico_identidad, nombre: row.mecanico_nombre }))
     await borradorDel()
     Object.values(FOTOS).forEach(x => URL.revokeObjectURL(x.url))
     R = null; FOTOS = {}; VISTA = 'lista'
-    toast('Guardada en la tablet. Enviando…')
+    toast(editando ? 'Guardando cambios…' : 'Guardada en la tablet. Enviando…')
     await renderLista()
     procesarCola()
   }
@@ -474,8 +527,22 @@
             // Ya estaba subida de un intento anterior: está bien, seguimos.
             if (up.error && !/exist|duplicate/i.test(up.error.message || '')) throw up.error
           }
-          const ins = await sb().from('ef_revisiones').insert(item.row)
-          if (ins.error && ins.error.code !== '23505') throw ins.error
+          if (item.modo === 'editar') {
+            const { id, realizado_por, realizado_por_nombre, creada_en_tablet, ...cambios } = item.row
+            const up = await sb().from('ef_revisiones')
+              .update(Object.assign(cambios, { estado: 'enviada', error_msg: null, editado_por_nombre: YO.nombre, editado_at: new Date().toISOString() }))
+              .eq('id', id).in('estado', ['enviada', 'error']).select('id')
+            if (up.error) throw up.error
+            if (!up.data || !up.data.length) {
+              // El bot la tomó (o ya se emitió) mientras se editaba: no se pisa.
+              await colaDel(id)
+              toast(`${item.row.placa}: no se guardaron los cambios, el bot ya la estaba llenando o ya se emitió`, 'error')
+              continue
+            }
+          } else {
+            const ins = await sb().from('ef_revisiones').insert(item.row)
+            if (ins.error && ins.error.code !== '23505') throw ins.error
+          }
           await colaDel(item.row.id); enviadas++
         } catch (e) {
           item.error = (navigator.onLine === false ? 'Sin conexión. ' : '') + (e.message || String(e))
@@ -494,9 +561,18 @@
     const act = el.dataset.act
     if (act === 'nueva') { R = nuevaRevision(); FOTOS = {}; VISTA = 'form'; renderForm(); return }
     if (act === 'reintentar') { procesarCola(); return }
+    if (act === 'editar') {
+      if (R && R.placa && R.id !== el.dataset.id &&
+          !confirm(`Tenés sin terminar la revisión de ${R.placa}. Si abrís otra, esa se pierde. ¿Seguir?`)) return
+      el.disabled = true; el.textContent = 'Abriendo…'
+      await editar(el.dataset.id)
+      return
+    }
     if (act === 'salir') { VISTA = 'lista'; renderLista(); return }   // el borrador queda guardado
     if (act === 'descartar') {
-      if (!confirm('¿Descartar esta revisión? Se borran los datos y las fotos de la tablet.')) return
+      if (!confirm(R && R.editando
+        ? '¿Cancelar la edición? La revisión enviada queda como estaba.'
+        : '¿Descartar esta revisión? Se borran los datos y las fotos de la tablet.')) return
       await borradorDel(); Object.values(FOTOS).forEach(x => URL.revokeObjectURL(x.url))
       R = null; FOTOS = {}; VISTA = 'lista'; renderLista(); return
     }
@@ -545,6 +621,7 @@
         const blob = await comprimir(file)
         if (FOTOS[el.dataset.foto]) URL.revokeObjectURL(FOTOS[el.dataset.foto].url)
         FOTOS[el.dataset.foto] = { blob, url: URL.createObjectURL(blob) }
+        if (R.fotos_orig) delete R.fotos_orig[el.dataset.foto]   // foto nueva: hay que subirla
         const y = window.scrollY; renderForm(); window.scrollTo(0, y); guardarBorrador()
       } catch (e) { toast(e.message || String(e), 'error') }
       return

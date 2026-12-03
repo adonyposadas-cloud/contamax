@@ -136,4 +136,31 @@ create policy eff_insert on storage.objects for insert to authenticated
 --    lee las pendientes y les cambia el estado (en_portal / emitida / error).
 grant select, update on public.ef_revisiones to service_role;
 
+-- 6) Editar desde la tablet una revisión que sigue en cola ('enviada') o con error.
+--    La que el bot ya está llenando (en_portal) o ya emitida no se puede tocar.
+--    Al guardar vuelve a 'enviada' y queda quién la editó y cuándo.
+alter table public.ef_revisiones add column if not exists editado_por_nombre text;
+alter table public.ef_revisiones add column if not exists editado_at timestamptz;
+
+drop policy if exists ef_rev_update_cola on public.ef_revisiones;
+create policy ef_rev_update_cola on public.ef_revisiones for update to authenticated
+  using (ef_puede() and estado in ('enviada', 'error'))
+  with check (ef_puede() and estado = 'enviada' and revision_ihtt is null and codigo_ihtt is null);
+
+-- Al editar desde la tablet no se cambia quién la hizo ni cuándo.
+create or replace function public.ef_revisiones_proteger() returns trigger
+language plpgsql as $$
+begin
+  if auth.role() = 'authenticated' and not _km_es_admin() then
+    new.realizado_por        := old.realizado_por;
+    new.realizado_por_nombre := old.realizado_por_nombre;
+    new.creada_en_tablet     := old.creada_en_tablet;
+    new.created_at           := old.created_at;
+  end if;
+  return new;
+end $$;
+drop trigger if exists ef_revisiones_proteger on public.ef_revisiones;
+create trigger ef_revisiones_proteger before update on public.ef_revisiones
+  for each row execute function public.ef_revisiones_proteger();
+
 commit;
