@@ -25,12 +25,14 @@
   const toast = (m, t) => (window.toast ? window.toast(m, t) : console.log(m))
   const C = () => window.EF_IHTT
   const BUCKET = 'estado-fisico-fotos'
+  const BUCKET_PDF = 'estado-fisico-pdf'   // comprobante y constancia del IHTT (los sube el bot)
   const LS_MEC = 'ef_ihtt_mecanico'     // mecánico IHTT de la última revisión enviada desde esta tablet
 
   let YO = null        // fila de usuarios
   let R = null         // revisión en edición
   let FOTOS = {}       // fotoId → { blob, url }
   let VISTA = 'lista'
+  const FILTRO = { q: '', estado: '', desde: '', hasta: '' }   // filtro de la lista (se mantiene al volver)
 
   // ── IndexedDB: cola de envíos y borrador (con las fotos) ────────────────────
   const DB_NAME = 'ef_ihtt', DB_VER = 1
@@ -223,6 +225,11 @@
         .ef-b-emitida{background:var(--green-soft);color:var(--green-fg)} .ef-b-error{background:var(--red-soft);color:var(--red-fg)}
         .ef-b-anulada,.ef-b-cola,.ef-b-borrador{background:var(--neutral-soft);color:var(--text2)}
         .ef-err{color:var(--red-fg);font-size:13px;line-height:1.6;white-space:pre-line}
+        .ef-fil{display:grid;grid-template-columns:2fr 1.2fr 1fr 1fr;gap:8px;margin-bottom:10px}
+        .ef-fil .ef-in{padding:9px 10px;font-size:14px}
+        @media (max-width:560px){.ef-fil{grid-template-columns:1fr 1fr}.ef-fil .q,.ef-fil select{grid-column:1/-1}}
+        .ef-pdf{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+        .ef-pdf button{padding:6px 10px;font-size:13px}
       </style>
       <div class="ef-wrap" id="ef-root"><div style="text-align:center;padding:40px;color:var(--text3)">Cargando…</div></div>`
     try { await cargarYo() } catch (e) { $('ef-root').innerHTML = `<div class="ef-card">⚠️ ${esc(e.message)}</div>`; return }
@@ -262,13 +269,16 @@
           <span class="ef-badge ef-b-cola">sin enviar</span></div>`).join('')}
         <button class="btn btn-ghost" style="width:100%" data-act="reintentar">↻ Reintentar envío</button>` : ''}
       <div id="ef-borradores"></div>
-      <div class="ef-h">Últimas enviadas</div>
+      <div class="ef-h" id="ef-h-rec">Últimas enviadas</div>
+      <div class="ef-fil">
+        <input class="ef-in q" data-fil="q" placeholder="🔍 Placa o número FTT" value="${esc(FILTRO.q)}" autocomplete="off">
+        <select class="ef-in" data-fil="estado">${[['', 'Todos los estados'], ['enviada', 'Por llenar en portal'], ['en_portal', 'En el portal'], ['emitida', 'Emitidas'], ['error', 'Con error'], ['anulada', 'Anuladas']]
+          .map(([v, l]) => `<option value="${v}" ${FILTRO.estado === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <input class="ef-in" type="date" data-fil="desde" value="${esc(FILTRO.desde)}" title="Desde">
+        <input class="ef-in" type="date" data-fil="hasta" value="${esc(FILTRO.hasta)}" title="Hasta">
+      </div>
       <div id="ef-recientes"><div style="color:var(--text3);padding:10px">Cargando…</div></div>`
-    const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, created_at, updated_at'
-    const [bor, rec] = await Promise.all([
-      sb().from('ef_revisiones').select(COLS).eq('estado', 'borrador').order('updated_at', { ascending: false }),
-      sb().from('ef_revisiones').select(COLS).neq('estado', 'borrador').order('created_at', { ascending: false }).limit(30)
-    ])
+    const bor = await sb().from('ef_revisiones').select(COLS).eq('estado', 'borrador').order('updated_at', { ascending: false })
     const bbox = $('ef-borradores')
     if (bbox && bor.data && bor.data.length) {
       bbox.innerHTML = `<div class="ef-h">Borradores sin enviar (${bor.data.length})</div>` + bor.data.map(r => `
@@ -284,10 +294,30 @@
           </div>
         </div></div>`).join('')
     }
-    const { data, error } = rec
+    await cargarRecientes()
+  }
+
+  const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, pdf_comprobante, pdf_constancia, constancia_num, created_at, updated_at'
+  let NREC = 0   // para que una búsqueda vieja no pise a una nueva
+  async function cargarRecientes () {
     const box = $('ef-recientes'); if (!box) return
+    const n = ++NREC
+    const hay = !!(FILTRO.q || FILTRO.estado || FILTRO.desde || FILTRO.hasta)
+    let qy = sb().from('ef_revisiones').select(COLS).neq('estado', 'borrador')
+    const q = FILTRO.q.trim().replace(/[^A-Za-z0-9-]/g, '')
+    if (q) qy = qy.or(`placa_norm.ilike.%${q.replace(/-/g, '').toUpperCase()}%,revision_ihtt.ilike.%${q}%,constancia_num.ilike.%${q}%`)
+    if (FILTRO.estado) qy = qy.eq('estado', FILTRO.estado)
+    if (FILTRO.desde) qy = qy.gte('created_at', new Date(FILTRO.desde + 'T00:00:00').toISOString())
+    if (FILTRO.hasta) qy = qy.lt('created_at', new Date(new Date(FILTRO.hasta + 'T00:00:00').getTime() + 864e5).toISOString())
+    const { data, error } = await qy.order('created_at', { ascending: false }).limit(hay ? 300 : 30)
+    if (n !== NREC || !$('ef-recientes')) return
+    const h = $('ef-h-rec')
+    if (h) h.textContent = hay ? `Resultado del filtro (${data ? data.length : 0}${data && data.length === 300 ? '+' : ''})` : 'Últimas enviadas'
     if (error) { box.innerHTML = `<div class="ef-card">⚠️ ${esc(error.message)}</div>`; return }
-    if (!data.length) { box.innerHTML = '<div class="ef-card" style="color:var(--text3)">Todavía no hay revisiones enviadas desde la tablet.</div>'; return }
+    if (!data.length) {
+      box.innerHTML = `<div class="ef-card" style="color:var(--text3)">${hay ? 'Ninguna revisión con ese filtro.' : 'Todavía no hay revisiones enviadas desde la tablet.'}</div>`
+      return
+    }
     const LBL = { enviada: 'por llenar en portal', en_portal: 'en el portal', emitida: 'emitida', error: 'con error', anulada: 'anulada' }
     box.innerHTML = data.map(r => `
       <div class="ef-card ef-row"><div>
@@ -298,6 +328,10 @@
         ${r.reemplaza_ihtt ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">🔁 Corrige a ${esc(r.reemplaza_ihtt)}</div>` : ''}
         ${r.reemplazada_por_ihtt ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">Reemplazada por ${esc(r.reemplazada_por_ihtt)}</div>` : ''}
         ${r.editado_por_nombre ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">✏️ Editada por ${esc(r.editado_por_nombre)}</div>` : ''}
+        ${r.pdf_comprobante || r.pdf_constancia ? `<div class="ef-pdf">
+          ${r.pdf_comprobante ? `<button class="btn btn-ghost" data-act="pdf" data-path="${esc(r.pdf_comprobante)}">📄 Comprobante</button>` : ''}
+          ${r.pdf_constancia ? `<button class="btn btn-ghost" data-act="pdf" data-path="${esc(r.pdf_constancia)}">📄 Constancia${r.constancia_num ? ' ' + esc(r.constancia_num) : ''}</button>` : ''}
+        </div>` : ''}
       </div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
         <span class="ef-badge ef-b-${esc(r.estado)}">${esc(LBL[r.estado] || r.estado)}</span>
         ${['enviada', 'error'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="editar" data-id="${esc(r.id)}" style="padding:6px 12px">✏️ Editar</button>` : ''}
@@ -646,6 +680,17 @@
     const el = ev.target.closest('#view-ef-ihtt [data-act]'); if (!el) return
     const act = el.dataset.act
     if (act === 'cerrar-foto') { cerrarFoto(); return }
+    if (act === 'pdf') {
+      // La ventana se abre YA (en el toque); si se abre después del await, el
+      // celular/tablet la bloquea como ventana emergente.
+      const w = window.open('', '_blank')
+      if (w) w.document.write('<p style="font-family:sans-serif;padding:20px">Abriendo PDF…</p>')
+      const { data, error } = await sb().storage.from(BUCKET_PDF).createSignedUrl(el.dataset.path, 600)
+      if (error || !data) { if (w) w.close(); toast('No se pudo abrir el PDF: ' + (error ? error.message : ''), 'error'); return }
+      if (w) w.location.href = data.signedUrl
+      else location.href = data.signedUrl
+      return
+    }
     if (act === 'borrar-borrador') {
       if (!confirm(`¿Eliminar el borrador de ${el.dataset.placa}? No se puede deshacer.`)) return
       const del = await sb().from('ef_revisiones').delete().eq('id', el.dataset.id).eq('estado', 'borrador').select('id')
@@ -730,7 +775,15 @@
     }
   })
 
+  let TFIL = null
+  function cambioFiltro (ev) {
+    const el = ev.target.closest('#view-ef-ihtt [data-fil]'); if (!el) return false
+    FILTRO[el.dataset.fil] = el.value
+    clearTimeout(TFIL); TFIL = setTimeout(cargarRecientes, el.dataset.fil === 'q' ? 350 : 0)
+    return true
+  }
   document.addEventListener('input', ev => {
+    if (cambioFiltro(ev)) return
     const el = ev.target.closest('#view-ef-ihtt [data-f]'); if (!el || !R || el.tagName === 'BUTTON') return
     if (el.type === 'checkbox') return
     let v = el.value
@@ -740,6 +793,7 @@
   })
 
   document.addEventListener('change', async ev => {
+    if (ev.target.closest('#view-ef-ihtt [data-fil]')) { cambioFiltro(ev); return }
     const el = ev.target.closest('#view-ef-ihtt [data-f], #view-ef-ihtt [data-foto]'); if (!el || !R) return
     if (el.dataset.foto) {
       const file = el.files && el.files[0]; if (!file) return

@@ -255,4 +255,19 @@ begin
   return jsonb_build_object('tablet', v_tab, 'ihtt', v_ihtt);
 end $$;
 
+-- 9) PDF del IHTT (comprobante y constancia) en la ficha de cada revisión.
+--    Los sube el bot de la PC; en CONTAMAX solo se ven/descargan.
+alter table public.ef_revisiones add column if not exists pdf_comprobante text;
+alter table public.ef_revisiones add column if not exists pdf_constancia text;
+alter table public.ef_revisiones add column if not exists constancia_num text;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('estado-fisico-pdf', 'estado-fisico-pdf', false, 10485760, array['application/pdf'])
+on conflict (id) do update
+  set public = false, file_size_limit = 10485760, allowed_mime_types = array['application/pdf'];
+
+drop policy if exists efp_select on storage.objects;
+create policy efp_select on storage.objects for select to authenticated
+  using (bucket_id = 'estado-fisico-pdf' and ef_puede());
+
 commit;
