@@ -228,6 +228,16 @@
         .ef-fil{display:grid;grid-template-columns:2fr 1.2fr 1fr 1fr;gap:8px;margin-bottom:10px}
         .ef-fil .ef-in{padding:9px 10px;font-size:14px}
         @media (max-width:560px){.ef-fil{grid-template-columns:1fr 1fr}.ef-fil .q,.ef-fil select{grid-column:1/-1}}
+        .ef-kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px 0 4px}
+        @media (max-width:560px){.ef-kpis{grid-template-columns:repeat(3,1fr)}}
+        .ef-kpi{background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:12px 12px 10px}
+        .ef-kpi b{display:block;font-size:24px;font-weight:800;font-family:var(--mono);line-height:1.1}
+        .ef-kpi span{display:flex;align-items:center;gap:5px;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text3);margin-top:4px}
+        .ef-kpi i{width:7px;height:7px;border-radius:50%;flex:none}
+        .ef-pagbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 2px 10px;font-size:13px;color:var(--text3)}
+        .ef-pagbar div{display:flex;align-items:center;gap:10px}
+        .ef-pagbar button{padding:7px 12px}
+        .ef-pagbar button[disabled]{opacity:.4;cursor:default}
         .ef-pdf{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
         .ef-pdf button{padding:6px 10px;font-size:13px}
       </style>
@@ -258,6 +268,13 @@
   }
 
   // ── LISTA ──────────────────────────────────────────────────────────────────
+  // Arriba contadores; luego las que faltan correr en el portal (todas), los
+  // borradores y el historial (emitidas/anuladas) de 10 en 10 con páginas.
+  const POR_PAG = 10
+  let PAG = 0
+  const LBL = { enviada: 'por llenar en portal', en_portal: 'en el portal', emitida: 'emitida', error: 'con error', anulada: 'anulada' }
+  const fechaCorta = f => new Date(f).toLocaleString('es-HN', { dateStyle: 'short', timeStyle: 'short' })
+
   async function renderLista () {
     const root = $('ef-root'); if (!root) return
     const cola = await colaTodo().catch(() => [])
@@ -268,17 +285,29 @@
           <small style="color:var(--text3)">${esc(c.row.formulario)}</small>${c.error ? `<div class="ef-err">${esc(c.error)}</div>` : ''}</div>
           <span class="ef-badge ef-b-cola">sin enviar</span></div>`).join('')}
         <button class="btn btn-ghost" style="width:100%" data-act="reintentar">↻ Reintentar envío</button>` : ''}
+      <div class="ef-kpis" id="ef-kpis">${[['pend', 'Pendientes portal', 'blue'], ['error', 'Con error', 'red'], ['bor', 'Borradores', 'amber'], ['hoy', 'Emitidas hoy', 'green'], ['emi', 'Emitidas', 'green']]
+        .map(([k, l, c]) => `<div class="ef-kpi"><b data-kpi="${k}">…</b><span><i style="background:var(--${c})"></i>${l}</span></div>`).join('')}</div>
+      <div id="ef-pend"></div>
       <div id="ef-borradores"></div>
-      <div class="ef-h" id="ef-h-rec">Últimas enviadas</div>
+      <div class="ef-h" id="ef-h-rec">Historial</div>
       <div class="ef-fil">
-        <input class="ef-in q" data-fil="q" placeholder="🔍 Placa o número FTT" value="${esc(FILTRO.q)}" autocomplete="off">
-        <select class="ef-in" data-fil="estado">${[['', 'Todos los estados'], ['enviada', 'Por llenar en portal'], ['en_portal', 'En el portal'], ['emitida', 'Emitidas'], ['error', 'Con error'], ['anulada', 'Anuladas']]
+        <input class="ef-in q" data-fil="q" placeholder="🔍 Placa, FTT o constancia" value="${esc(FILTRO.q)}" autocomplete="off">
+        <select class="ef-in" data-fil="estado">${[['', 'Emitidas y anuladas'], ['emitida', 'Solo emitidas'], ['anulada', 'Solo anuladas'], ['enviada', 'Por llenar en portal'], ['en_portal', 'En el portal'], ['error', 'Con error']]
           .map(([v, l]) => `<option value="${v}" ${FILTRO.estado === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <input class="ef-in" type="date" data-fil="desde" value="${esc(FILTRO.desde)}" title="Desde">
         <input class="ef-in" type="date" data-fil="hasta" value="${esc(FILTRO.hasta)}" title="Hasta">
       </div>
-      <div id="ef-recientes"><div style="color:var(--text3);padding:10px">Cargando…</div></div>`
-    const bor = await sb().from('ef_revisiones').select(COLS).eq('estado', 'borrador').order('updated_at', { ascending: false })
+      <div id="ef-recientes"><div style="color:var(--text3);padding:10px">Cargando…</div></div>
+      <div id="ef-pag"></div>`
+    cargarContadores()
+    const [pend, bor] = await Promise.all([
+      sb().from('ef_revisiones').select(COLS).in('estado', ['enviada', 'en_portal', 'error']).order('created_at', { ascending: true }),
+      sb().from('ef_revisiones').select(COLS).eq('estado', 'borrador').order('updated_at', { ascending: false })
+    ])
+    const pbox = $('ef-pend')
+    if (pbox && pend.data && pend.data.length) {
+      pbox.innerHTML = `<div class="ef-h">Pendientes de correr en el portal (${pend.data.length})</div>` + pend.data.map(tarjeta).join('')
+    }
     const bbox = $('ef-borradores')
     if (bbox && bor.data && bor.data.length) {
       // Con más de 5 borradores sale un buscador (placa o quien la hizo); filtra en la misma pantalla.
@@ -288,7 +317,7 @@
         bor.data.map(r => `
         <div class="ef-card ef-row" data-bor="${esc(norm((r.placa || '') + ' ' + (r.realizado_por_nombre || '') + ' ' + (r.reemplaza_ihtt || '')))}"><div>
           <b class="ef-big" style="font-size:17px">${esc(r.placa)}</b><br>
-          <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · guardado ${new Date(r.updated_at || r.created_at).toLocaleString('es-HN', { dateStyle: 'short', timeStyle: 'short' })}</small>
+          <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · guardado ${fechaCorta(r.updated_at || r.created_at)}</small>
           ${r.reemplaza_ihtt ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">🔁 Corrige a ${esc(r.reemplaza_ihtt)}</div>` : ''}
         </div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
           <span class="ef-badge ef-b-borrador">borrador</span>
@@ -300,6 +329,18 @@
     }
     filtrarBorradores()
     await cargarRecientes()
+  }
+
+  async function cargarContadores () {
+    const cnt = q => q.then(r => (r.error ? '–' : r.count))
+    const base = () => sb().from('ef_revisiones').select('id', { count: 'exact', head: true })
+    const hoy = new Date(); hoy.setHours(0, 0, 0, 0)
+    const [pend, err, bor, emHoy, emi] = await Promise.all([
+      cnt(base().in('estado', ['enviada', 'en_portal'])), cnt(base().eq('estado', 'error')), cnt(base().eq('estado', 'borrador')),
+      cnt(base().eq('estado', 'emitida').gte('emitida_at', hoy.toISOString())), cnt(base().eq('estado', 'emitida'))
+    ]).catch(() => ['–', '–', '–', '–', '–'])
+    const v = { pend, error: err, bor, hoy: emHoy, emi }
+    document.querySelectorAll('#ef-kpis [data-kpi]').forEach(b => { b.textContent = v[b.dataset.kpi] ?? '–' })
   }
 
   function filtrarBorradores () {
@@ -318,26 +359,39 @@
     const box = $('ef-recientes'); if (!box) return
     const n = ++NREC
     const hay = !!(FILTRO.q || FILTRO.estado || FILTRO.desde || FILTRO.hasta)
-    let qy = sb().from('ef_revisiones').select(COLS).neq('estado', 'borrador')
+    let qy = sb().from('ef_revisiones').select(COLS, { count: 'exact' })
     const q = FILTRO.q.trim().replace(/[^A-Za-z0-9-]/g, '')
     if (q) qy = qy.or(`placa_norm.ilike.%${q.replace(/-/g, '').toUpperCase()}%,revision_ihtt.ilike.%${q}%,constancia_num.ilike.%${q}%`)
-    if (FILTRO.estado) qy = qy.eq('estado', FILTRO.estado)
+    qy = FILTRO.estado ? qy.eq('estado', FILTRO.estado) : qy.in('estado', ['emitida', 'anulada'])
     if (FILTRO.desde) qy = qy.gte('created_at', new Date(FILTRO.desde + 'T00:00:00').toISOString())
     if (FILTRO.hasta) qy = qy.lt('created_at', new Date(new Date(FILTRO.hasta + 'T00:00:00').getTime() + 864e5).toISOString())
-    const { data, error } = await qy.order('created_at', { ascending: false }).limit(hay ? 300 : 30)
+    const { data, error, count } = await qy.order('created_at', { ascending: false }).range(PAG * POR_PAG, PAG * POR_PAG + POR_PAG - 1)
     if (n !== NREC || !$('ef-recientes')) return
-    const h = $('ef-h-rec')
-    if (h) h.textContent = hay ? `Resultado del filtro (${data ? data.length : 0}${data && data.length === 300 ? '+' : ''})` : 'Últimas enviadas'
-    if (error) { box.innerHTML = `<div class="ef-card">⚠️ ${esc(error.message)}</div>`; return }
+    const total = count || 0
+    const h = $('ef-h-rec'); if (h) h.textContent = hay ? `Resultado del filtro (${total})` : `Historial · emitidas y anuladas (${total})`
+    const pag = $('ef-pag')
+    if (error) { box.innerHTML = `<div class="ef-card">⚠️ ${esc(error.message)}</div>`; if (pag) pag.innerHTML = ''; return }
+    if (!data.length && PAG > 0) { PAG = 0; return cargarRecientes() }   // la página quedó vacía (cambió el filtro)
     if (!data.length) {
-      box.innerHTML = `<div class="ef-card" style="color:var(--text3)">${hay ? 'Ninguna revisión con ese filtro.' : 'Todavía no hay revisiones enviadas desde la tablet.'}</div>`
+      box.innerHTML = `<div class="ef-card" style="color:var(--text3)">${hay ? 'Ninguna revisión con ese filtro.' : 'Todavía no hay revisiones emitidas.'}</div>`
+      if (pag) pag.innerHTML = ''
       return
     }
-    const LBL = { enviada: 'por llenar en portal', en_portal: 'en el portal', emitida: 'emitida', error: 'con error', anulada: 'anulada' }
-    box.innerHTML = data.map(r => `
+    box.innerHTML = data.map(tarjeta).join('')
+    const paginas = Math.max(1, Math.ceil(total / POR_PAG))
+    if (pag) {
+      pag.innerHTML = `<div class="ef-pagbar"><span>Mostrando ${PAG * POR_PAG + 1}–${PAG * POR_PAG + data.length} de ${total}</span>
+        <div><button class="btn btn-ghost" data-act="pag" data-p="${PAG - 1}" ${PAG === 0 ? 'disabled' : ''}>← Anterior</button>
+        <span>Página ${PAG + 1} de ${paginas}</span>
+        <button class="btn btn-ghost" data-act="pag" data-p="${PAG + 1}" ${PAG + 1 >= paginas ? 'disabled' : ''}>Siguiente →</button></div></div>`
+    }
+  }
+
+  function tarjeta (r) {
+    return `
       <div class="ef-card ef-row"><div>
         <b class="ef-big" style="font-size:17px">${esc(r.placa)}</b> <small style="color:var(--text3)">${esc(r.resultado)}</small><br>
-        <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · ${new Date(r.created_at).toLocaleString('es-HN', { dateStyle: 'short', timeStyle: 'short' })}</small>
+        <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · ${fechaCorta(r.created_at)}</small>
         ${r.revision_ihtt ? `<div style="font-family:var(--mono);font-size:13px;margin-top:3px">${esc(r.revision_ihtt)}</div>` : ''}
         ${r.estado === 'error' && r.error_msg ? `<div class="ef-err">${esc(r.error_msg)}</div>` : ''}
         ${r.reemplaza_ihtt ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">🔁 Corrige a ${esc(r.reemplaza_ihtt)}</div>` : ''}
@@ -351,7 +405,7 @@
         <span class="ef-badge ef-b-${esc(r.estado)}">${esc(LBL[r.estado] || r.estado)}</span>
         ${['enviada', 'error'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="editar" data-id="${esc(r.id)}" style="padding:6px 12px">✏️ Editar</button>` : ''}
         ${r.estado === 'emitida' && esAdmin() ? `<button class="btn btn-ghost" data-act="corregir" data-id="${esc(r.id)}" style="padding:6px 12px">🔁 Corregir</button>` : ''}
-      </div></div>`).join('')
+      </div></div>`
   }
 
   // ── FORMULARIO ─────────────────────────────────────────────────────────────
@@ -695,6 +749,13 @@
     const el = ev.target.closest('#view-ef-ihtt [data-act]'); if (!el) return
     const act = el.dataset.act
     if (act === 'cerrar-foto') { cerrarFoto(); return }
+    if (act === 'pag') {
+      if (el.disabled) return
+      PAG = Math.max(0, Number(el.dataset.p) || 0)
+      await cargarRecientes()
+      const h = $('ef-h-rec'); if (h) h.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
     if (act === 'pdf') {
       // La ventana se abre YA (en el toque); si se abre después del await, el
       // celular/tablet la bloquea como ventana emergente.
@@ -795,6 +856,7 @@
     const el = ev.target.closest('#view-ef-ihtt [data-fil]'); if (!el) return false
     FILTRO[el.dataset.fil] = el.value
     if (el.dataset.fil === 'bor') { filtrarBorradores(); return true }
+    PAG = 0
     clearTimeout(TFIL); TFIL = setTimeout(cargarRecientes, el.dataset.fil === 'q' ? 350 : 0)
     return true
   }
