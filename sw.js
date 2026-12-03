@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v219-ef-ihtt-pag'
+const CACHE_NAME = 'contamax-v220-ef-ihtt-recup'
 
 self.addEventListener('install', e => {
   self.skipWaiting()

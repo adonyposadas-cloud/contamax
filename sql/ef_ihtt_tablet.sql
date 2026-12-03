@@ -270,4 +270,106 @@ drop policy if exists efp_select on storage.objects;
 create policy efp_select on storage.objects for select to authenticated
   using (bucket_id = 'estado-fisico-pdf' and ef_puede());
 
+-- 10) RECUPERAR PDF de revisiones pasadas. En CONTAMAX se marca "Recuperar PDF"
+--     en las revisiones del IHTT de una placa; el bot de la PC entra al portal,
+--     baja el comprobante y la constancia (con el código de la revisión) y los
+--     deja en la ficha de recuperación.
+alter table public.estados_fisicos add column if not exists codigo text;   -- código del portal (el reporte lo guarda)
+
+create table if not exists public.ef_recuperaciones (
+  id                uuid primary key default gen_random_uuid(),
+  revision_ihtt     text not null,
+  placa             text not null,
+  placa_norm        text generated always as (regexp_replace(upper(placa), '[^A-Z0-9]', '', 'g')) stored,
+  tipo              text,
+  estado            text not null default 'pendiente' check (estado in ('pendiente', 'en_proceso', 'lista', 'error')),
+  error_msg         text,
+  aviso             text,
+  fecha_inspeccion  date,
+  pdf_comprobante   text,
+  pdf_constancia    text,
+  constancia_num    text,
+  pedido_por        uuid references public.usuarios(id),
+  pedido_por_nombre text,
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null default now(),
+  lista_at          timestamptz
+);
+create unique index if not exists ef_recup_revision_uq on public.ef_recuperaciones (revision_ihtt);
+create index if not exists ef_recup_estado_idx on public.ef_recuperaciones (estado, created_at);
+
+alter table public.ef_recuperaciones enable row level security;
+revoke all on public.ef_recuperaciones from anon, authenticated;
+grant select on public.ef_recuperaciones to authenticated;          -- pedir/reintentar solo por la función de abajo
+grant select, update on public.ef_recuperaciones to service_role;   -- el bot
+drop policy if exists ef_recup_select on public.ef_recuperaciones;
+create policy ef_recup_select on public.ef_recuperaciones for select to authenticated using (ef_puede());
+
+-- Todas las revisiones del IHTT de una placa, con su PDF si ya lo tenemos
+-- (de la tablet o recuperado) y si hay un pedido al bot.
+create or replace function public.ef_ihtt_por_placa(p_placa text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_norm text := regexp_replace(upper(coalesce(p_placa, '')), '[^A-Z0-9]', '', 'g');
+begin
+  if not ef_puede() then raise exception 'Sin permiso para estados físicos'; end if;
+  if length(v_norm) < 5 then return '[]'::jsonb; end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object(
+             'revision', e.revision, 'tipo', e.tipo, 'resultado', e.resultado,
+             'propietario', e.propietario, 'fecha', e.fecha_subida,
+             'pdf_comprobante', coalesce(t.pdf_comprobante, r.pdf_comprobante),
+             'pdf_constancia',  coalesce(t.pdf_constancia, r.pdf_constancia),
+             'constancia_num',  coalesce(t.constancia_num, r.constancia_num),
+             'recup_estado', r.estado, 'recup_error', r.error_msg, 'recup_aviso', r.aviso)
+           order by e.fecha_subida desc nulls last, e.created_at desc)
+      from estados_fisicos e
+      left join lateral (select x.pdf_comprobante, x.pdf_constancia, x.constancia_num
+                           from ef_revisiones x
+                          where x.revision_ihtt = e.revision and x.pdf_comprobante is not null
+                          limit 1) t on true
+      left join ef_recuperaciones r on r.revision_ihtt = e.revision
+     where e.placa_norm = v_norm and e.categoria = 'estado_fisico' and not coalesce(e.descartado, false)
+  ), '[]'::jsonb);
+end $$;
+revoke all on function public.ef_ihtt_por_placa(text) from public, anon;
+grant execute on function public.ef_ihtt_por_placa(text) to authenticated;
+
+-- Pedir al bot (o reintentar si dio error). Devuelve cuántas quedaron pedidas.
+create or replace function public.ef_pedir_recuperacion(p_revisiones text[]) returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  v_id     uuid;
+  v_nombre text;
+  v_rev    text;
+  e        record;
+  n        integer := 0;
+  k        integer;
+begin
+  if not ef_puede() then raise exception 'Sin permiso para estados físicos'; end if;
+  select id, nombre into v_id, v_nombre from usuarios where auth_user_id = auth.uid();
+  foreach v_rev in array coalesce(p_revisiones, '{}') loop
+    select revision, placa, tipo into e
+      from estados_fisicos
+     where revision = v_rev and categoria = 'estado_fisico'
+     limit 1;
+    continue when not found;
+    -- Si ya tiene PDF (emitida desde la tablet) no hace falta pedirla.
+    continue when exists (select 1 from ef_revisiones
+                           where revision_ihtt = v_rev and pdf_comprobante is not null);
+    insert into ef_recuperaciones (revision_ihtt, placa, tipo, pedido_por, pedido_por_nombre)
+    values (e.revision, coalesce(e.placa, ''), e.tipo, v_id, v_nombre)
+    on conflict (revision_ihtt) do update
+       set estado = 'pendiente', error_msg = null, aviso = null,
+           pedido_por = excluded.pedido_por, pedido_por_nombre = excluded.pedido_por_nombre,
+           updated_at = now()
+     where ef_recuperaciones.estado = 'error';
+    get diagnostics k = row_count;
+    n := n + k;
+  end loop;
+  return n;
+end $$;
+revoke all on function public.ef_pedir_recuperacion(text[]) from public, anon;
+grant execute on function public.ef_pedir_recuperacion(text[]) to authenticated;
+
 commit;
