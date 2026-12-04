@@ -308,13 +308,13 @@
           <small style="color:var(--text3)">${esc(c.row.formulario)}</small>${c.error ? `<div class="ef-err">${esc(c.error)}</div>` : ''}</div>
           <span class="ef-badge ef-b-cola">sin enviar</span></div>`).join('')}
         <button class="btn btn-ghost" style="width:100%" data-act="reintentar">↻ Reintentar envío</button>` : ''}
-      <div class="ef-kpis" id="ef-kpis">${[['pend', 'Pendientes portal', 'blue'], ['error', 'Con error', 'red'], ['bor', 'Borradores', 'amber'], ['hoy', 'Emitidas hoy', 'green'], ['emi', 'Emitidas', 'green'], ['rec', 'PDF por recuperar', 'purple']]
+      <div class="ef-kpis" id="ef-kpis">${[['pend', 'Pendientes portal', 'blue'], ['error', 'Con error', 'red'], ['bor', 'Borradores', 'amber'], ['hoy', 'Emitidas hoy', 'green'], ['emi', 'Emitidas', 'green'], ['rec', 'Pedidos al bot', 'purple']]
         .map(([k, l, c]) => `<div class="ef-kpi"><b data-kpi="${k}">…</b><span><i style="background:var(--${c})"></i>${l}</span></div>`).join('')}</div>
       <div class="ef-card" style="margin-top:10px">
         <div style="font-size:12px;font-weight:700;color:var(--text2);margin-bottom:6px">Consultar una placa en el IHTT (y pedir sus PDF)</div>
         <div style="display:flex;gap:8px"><input class="ef-in" id="ef-cons-placa" placeholder="Placa" value="${esc(CONSULTA.placa)}" autocomplete="off" style="padding:9px 10px;font-size:15px;text-transform:uppercase;font-family:var(--mono)">
           <button class="btn btn-ghost" data-act="consultar-ihtt" style="white-space:nowrap">🔍 Consultar</button></div>
-        <div id="ef-cons-res">${CONSULTA.lista ? htmlIhtt(CONSULTA.lista) : ''}</div>
+        <div id="ef-cons-res">${CONSULTA.lista ? htmlIhtt(CONSULTA.lista, CONSULTA) : ''}</div>
       </div>
       <div id="ef-recup"></div>
       <div id="ef-pend"></div>
@@ -335,9 +335,15 @@
       sb().from('ef_revisiones').select(COLS).eq('estado', 'borrador').order('updated_at', { ascending: false }),
       sb().from('ef_recuperaciones').select(COLS_REC).in('estado', ['pendiente', 'en_proceso', 'error']).order('created_at', { ascending: true })
     ])
+    // Búsquedas de placa: las abiertas y las que fallaron en los últimos 3 días.
+    const bq = await sb().from('ef_busquedas').select(COLS_BUSQ)
+      .or(`estado.in.(pendiente,en_proceso),and(estado.eq.error,updated_at.gte.${new Date(Date.now() - 3 * 864e5).toISOString()})`)
+      .order('created_at', { ascending: true })
+    const busq = bq.error ? [] : (bq.data || [])
+    const recs = rec.data || []
     const rbox = $('ef-recup')
-    if (rbox && rec.data && rec.data.length) {
-      rbox.innerHTML = `<div class="ef-h">PDF pedidos al bot (${rec.data.length})</div>` + rec.data.map(tarjetaRecup).join('')
+    if (rbox && (recs.length || busq.length)) {
+      rbox.innerHTML = `<div class="ef-h">Pedidos al bot (${recs.length + busq.length})</div>` + busq.map(tarjetaBusq).join('') + recs.map(tarjetaRecup).join('')
     }
     const pbox = $('ef-pend')
     if (pbox && pend.data && pend.data.length) {
@@ -370,12 +376,13 @@
     const cnt = q => q.then(r => (r.error ? '–' : r.count))
     const base = () => sb().from('ef_revisiones').select('id', { count: 'exact', head: true })
     const hoy = new Date(); hoy.setHours(0, 0, 0, 0)
-    const [pend, err, bor, emHoy, emi, rec] = await Promise.all([
+    const [pend, err, bor, emHoy, emi, rec, bus] = await Promise.all([
       cnt(base().in('estado', ['enviada', 'en_portal'])), cnt(base().eq('estado', 'error')), cnt(base().eq('estado', 'borrador')),
       cnt(base().eq('estado', 'emitida').gte('emitida_at', hoy.toISOString())), cnt(base().eq('estado', 'emitida')),
-      cnt(sb().from('ef_recuperaciones').select('id', { count: 'exact', head: true }).in('estado', ['pendiente', 'en_proceso']))
-    ]).catch(() => ['–', '–', '–', '–', '–', '–'])
-    const v = { pend, error: err, bor, hoy: emHoy, emi, rec }
+      cnt(sb().from('ef_recuperaciones').select('id', { count: 'exact', head: true }).in('estado', ['pendiente', 'en_proceso'])),
+      sb().from('ef_busquedas').select('id', { count: 'exact', head: true }).in('estado', ['pendiente', 'en_proceso']).then(r => (r.error ? 0 : r.count || 0))
+    ]).catch(() => ['–', '–', '–', '–', '–', '–', 0])
+    const v = { pend, error: err, bor, hoy: emHoy, emi, rec: typeof rec === 'number' ? rec + (bus || 0) : rec }
     document.querySelectorAll('#ef-kpis [data-kpi]').forEach(b => { b.textContent = v[b.dataset.kpi] ?? '–' })
   }
 
@@ -450,14 +457,30 @@
   // ── Recuperar PDF de revisiones pasadas (los baja el bot de la PC) ──────────
   const COLS_REC = 'id, placa, tipo, revision_ihtt, estado, error_msg, aviso, fecha_inspeccion, pdf_comprobante, pdf_constancia, constancia_num, pedido_por_nombre, created_at, lista_at'
   const SEL_REC = new Set()                      // revisiones marcadas con "Recuperar PDF"
-  const CONSULTA = { placa: '', lista: null }    // la consulta de placa de la lista
+  const CONSULTA = { placa: '', lista: null, busq: null, busqOk: false }   // la consulta de placa de la lista
+  const COLS_BUSQ = 'id, placa, estado, encontradas, nuevas, error_msg, pedido_por_nombre, created_at, updated_at, lista_at'
   const botonesPdf = x => (x.pdf_comprobante || x.pdf_constancia) ? `<div class="ef-pdf">
       ${x.pdf_comprobante ? `<button class="btn btn-ghost" data-act="pdf" data-path="${esc(x.pdf_comprobante)}">📄 Comprobante</button>` : ''}
       ${x.pdf_constancia ? `<button class="btn btn-ghost" data-act="pdf" data-path="${esc(x.pdf_constancia)}">📄 Constancia${x.constancia_num ? ' ' + esc(x.constancia_num) : ''}</button>` : ''}
     </div>` : ''
 
-  function htmlIhtt (lista) {
-    if (!lista || !lista.length) return '<div style="font-size:12px;color:var(--text3);margin-top:8px">No hay revisiones del IHTT de esta placa en CONTAMAX.</div>'
+  // Pie de la consulta: pedirle al bot que busque la placa en Consulta del portal
+  // (para revisiones que no están en el Excel ni en CONTAMAX).
+  function pieBusqueda (c, vacia) {
+    if (!c || !c.busqOk || !c.placa) return ''
+    const b = c.busq
+    if (b && (b.estado === 'pendiente' || b.estado === 'en_proceso')) {
+      return `<div style="margin-top:10px;font-size:12px;color:var(--text2)"><span class="ef-badge ef-b-${b.estado}">${b.estado === 'pendiente' ? '🔎 búsqueda pedida al bot' : '🔎 buscando…'}</span>
+        <span style="color:var(--text3)">El bot la busca en el portal la próxima vez que corra.</span></div>`
+    }
+    const ult = b && b.estado === 'error' ? `<div class="ef-err" style="font-size:12px;margin-top:6px">Última búsqueda (${fechaCorta(b.updated_at || b.created_at)}): ${esc(b.error_msg || 'falló')}</div>`
+      : b && b.estado === 'lista' ? `<div style="font-size:12px;color:var(--text3);margin-top:6px">Última búsqueda en el portal ${fechaCorta(b.lista_at)}: ${b.encontradas} revisión(es), ${b.nuevas} nueva(s).</div>` : ''
+    return `${ult}<button class="btn ${vacia ? 'btn-gold' : 'btn-ghost'}" data-act="buscar-portal" data-placa="${esc(c.placa)}" style="width:100%;margin-top:8px">
+      🔎 ${vacia ? 'Pedir al bot que la busque en el portal' : '¿Falta alguna? Pedir al bot que busque la placa en el portal'}</button>`
+  }
+
+  function htmlIhtt (lista, c) {
+    if (!lista || !lista.length) return '<div style="font-size:12px;color:var(--text3);margin-top:8px">No hay revisiones del IHTT de esta placa en CONTAMAX.</div>' + pieBusqueda(c, true)
     const filas = lista.map(x => {
       let der
       if (x.pdf_comprobante) der = botonesPdf(x)
@@ -472,7 +495,28 @@
     const n = lista.filter(x => SEL_REC.has(x.revision)).length
     const hayQuePedir = lista.some(x => !x.pdf_comprobante && !['pendiente', 'en_proceso'].includes(x.recup_estado))
     return `<div class="ef-ih"><div style="font-size:12px;font-weight:700;color:var(--text2)">Revisiones en el IHTT (${lista.length})</div>${filas}
-      ${hayQuePedir ? `<button class="btn btn-gold" data-act="pedir-recup" style="width:100%;margin-top:8px" ${n ? '' : 'disabled'}>📥 Pedir PDF al bot (${n})</button>` : ''}</div>`
+      ${hayQuePedir ? `<button class="btn btn-gold" data-act="pedir-recup" style="width:100%;margin-top:8px" ${n ? '' : 'disabled'}>📥 Pedir PDF al bot (${n})</button>` : ''}${pieBusqueda(c, false)}</div>`
+  }
+
+  async function pedirBusqueda (placa) {
+    const { data, error } = await sb().rpc('ef_pedir_busqueda', { p_placa: placa })
+    if (error) { toast('No se pudo pedir: ' + error.message, 'error'); return }
+    toast(data ? `Listo: el bot busca ${placa} en el portal la próxima vez que corra y baja sus PDF.` : `${placa} ya estaba pedida.`)
+    CONSULTA.placa = ''; CONSULTA.lista = null; CONSULTA.busq = null
+    const y = window.scrollY; await renderLista(); window.scrollTo(0, y)
+  }
+
+  function tarjetaBusq (b) {
+    const LB = { pendiente: 'pedida al bot', en_proceso: 'buscando…', error: 'sin resultado' }
+    return `
+      <div class="ef-card ef-row"><div>
+        <b class="ef-big" style="font-size:17px">${esc(b.placa)}</b> <small style="color:var(--text3)">🔎 buscar en el portal</small><br>
+        <small style="color:var(--text3)">pedido por ${esc(b.pedido_por_nombre || '')} · ${fechaCorta(b.created_at)}</small>
+        ${b.estado === 'error' && b.error_msg ? `<div class="ef-err">${esc(b.error_msg)}</div>` : ''}
+      </div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
+        <span class="ef-badge ef-b-${esc(b.estado)}">${esc(LB[b.estado] || b.estado)}</span>
+        ${b.estado === 'error' ? `<button class="btn btn-ghost" data-act="buscar-portal" data-placa="${esc(b.placa)}" style="padding:6px 12px">↻ Buscar otra vez</button>` : ''}
+      </div></div>`
   }
 
   function contarSel () {
@@ -489,8 +533,11 @@
     const box = $('ef-cons-res'); if (box) box.innerHTML = '<div style="color:var(--text3);padding:8px 0">Consultando…</div>'
     const { data, error } = await sb().rpc('ef_ihtt_por_placa', { p_placa: placa })
     if (error) { if (box) box.innerHTML = `<div class="ef-err">${esc(error.message)}</div>`; return }
-    CONSULTA.placa = placa; CONSULTA.lista = data || []
-    if ($('ef-cons-res')) $('ef-cons-res').innerHTML = htmlIhtt(CONSULTA.lista)
+    // ¿Ya se le pidió al bot que la busque en el portal? (la tabla puede no existir aún)
+    const bq = await sb().from('ef_busquedas').select(COLS_BUSQ).eq('placa_norm', placa).order('created_at', { ascending: false }).limit(1)
+    CONSULTA.placa = placa; CONSULTA.lista = data || []; CONSULTA.busq = bq.error ? null : ((bq.data || [])[0] || null)
+    CONSULTA.busqOk = !bq.error
+    if ($('ef-cons-res')) $('ef-cons-res').innerHTML = htmlIhtt(CONSULTA.lista, CONSULTA)
   }
 
   async function pedirRecuperacion (revs) {
@@ -906,6 +953,7 @@
     const act = el.dataset.act
     if (act === 'cerrar-foto') { cerrarFoto(); return }
     if (act === 'consultar-ihtt') { consultarIhtt(); return }
+    if (act === 'buscar-portal') { el.disabled = true; await pedirBusqueda(el.dataset.placa); return }
     if (act === 'pedir-recup') {
       const caja = el.closest('.ef-ih')
       const revs = caja ? [...caja.querySelectorAll('[data-recup]')].filter(c => c.checked).map(c => c.dataset.recup) : []

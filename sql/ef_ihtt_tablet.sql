@@ -372,4 +372,141 @@ end $$;
 revoke all on function public.ef_pedir_recuperacion(text[]) from public, anon;
 grant execute on function public.ef_pedir_recuperacion(text[]) to authenticated;
 
+-- 11) BUSCAR UNA PLACA EN EL PORTAL. Para revisiones que no están en el Excel ni
+--     en CONTAMAX: se pide la placa, el bot la busca en Revisiones → Consulta,
+--     anota cada revisión que encuentre como recuperación (con su código) y baja
+--     sus PDF en la misma corrida. No toca estados_fisicos (facturación).
+alter table public.ef_recuperaciones add column if not exists codigo      text;
+alter table public.ef_recuperaciones add column if not exists resultado   text;
+alter table public.ef_recuperaciones add column if not exists propietario text;
+alter table public.ef_recuperaciones add column if not exists origen      text;   -- 'busqueda' = la encontró el bot por placa
+grant insert on public.ef_recuperaciones to service_role;
+
+create table if not exists public.ef_busquedas (
+  id                uuid primary key default gen_random_uuid(),
+  placa             text not null,
+  placa_norm        text generated always as (regexp_replace(upper(placa), '[^A-Z0-9]', '', 'g')) stored,
+  estado            text not null default 'pendiente' check (estado in ('pendiente', 'en_proceso', 'lista', 'error')),
+  encontradas       integer,
+  nuevas            integer,
+  error_msg         text,
+  pedido_por        uuid references public.usuarios(id),
+  pedido_por_nombre text,
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null default now(),
+  lista_at          timestamptz
+);
+create unique index if not exists ef_busq_abierta_uq on public.ef_busquedas (placa_norm)
+  where estado in ('pendiente', 'en_proceso');
+create index if not exists ef_busq_estado_idx on public.ef_busquedas (estado, created_at);
+
+alter table public.ef_busquedas enable row level security;
+revoke all on public.ef_busquedas from anon, authenticated;
+grant select on public.ef_busquedas to authenticated;
+grant select, update on public.ef_busquedas to service_role;
+drop policy if exists ef_busq_select on public.ef_busquedas;
+create policy ef_busq_select on public.ef_busquedas for select to authenticated using (ef_puede());
+
+create or replace function public.ef_pedir_busqueda(p_placa text) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare
+  v_norm   text := regexp_replace(upper(coalesce(p_placa, '')), '[^A-Z0-9]', '', 'g');
+  v_id     uuid;
+  v_nombre text;
+begin
+  if not ef_puede() then raise exception 'Sin permiso para estados físicos'; end if;
+  if length(v_norm) < 5 then raise exception 'Placa inválida'; end if;
+  if exists (select 1 from ef_busquedas where placa_norm = v_norm and estado in ('pendiente', 'en_proceso')) then
+    return false;   -- ya está pedida
+  end if;
+  select id, nombre into v_id, v_nombre from usuarios where auth_user_id = auth.uid();
+  insert into ef_busquedas (placa, pedido_por, pedido_por_nombre) values (v_norm, v_id, v_nombre);
+  return true;
+end $$;
+revoke all on function public.ef_pedir_busqueda(text) from public, anon;
+grant execute on function public.ef_pedir_busqueda(text) to authenticated;
+
+-- La consulta por placa ahora suma lo que encontró el bot en el portal.
+create or replace function public.ef_ihtt_por_placa(p_placa text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_norm text := regexp_replace(upper(coalesce(p_placa, '')), '[^A-Z0-9]', '', 'g');
+begin
+  if not ef_puede() then raise exception 'Sin permiso para estados físicos'; end if;
+  if length(v_norm) < 5 then return '[]'::jsonb; end if;
+  return coalesce((
+    select jsonb_agg(s.x order by s.x->>'fecha' desc nulls last)
+      from (
+        select jsonb_build_object(
+                 'revision', e.revision, 'tipo', e.tipo, 'resultado', e.resultado,
+                 'propietario', e.propietario, 'fecha', e.fecha_subida,
+                 'pdf_comprobante', coalesce(t.pdf_comprobante, r.pdf_comprobante),
+                 'pdf_constancia',  coalesce(t.pdf_constancia, r.pdf_constancia),
+                 'constancia_num',  coalesce(t.constancia_num, r.constancia_num),
+                 'recup_estado', r.estado, 'recup_error', r.error_msg, 'recup_aviso', r.aviso) as x
+          from estados_fisicos e
+          left join lateral (select x.pdf_comprobante, x.pdf_constancia, x.constancia_num
+                               from ef_revisiones x
+                              where x.revision_ihtt = e.revision and x.pdf_comprobante is not null
+                              limit 1) t on true
+          left join ef_recuperaciones r on r.revision_ihtt = e.revision
+         where e.placa_norm = v_norm and e.categoria = 'estado_fisico' and not coalesce(e.descartado, false)
+        union all
+        select jsonb_build_object(
+                 'revision', r.revision_ihtt, 'tipo', r.tipo, 'resultado', r.resultado,
+                 'propietario', r.propietario, 'fecha', r.fecha_inspeccion,
+                 'pdf_comprobante', r.pdf_comprobante, 'pdf_constancia', r.pdf_constancia,
+                 'constancia_num', r.constancia_num,
+                 'recup_estado', r.estado, 'recup_error', r.error_msg, 'recup_aviso', r.aviso,
+                 'del_portal', true)
+          from ef_recuperaciones r
+         where r.placa_norm = v_norm
+           and not exists (select 1 from estados_fisicos e
+                            where e.revision = r.revision_ihtt and e.categoria = 'estado_fisico')
+      ) s
+  ), '[]'::jsonb);
+end $$;
+
+-- Reintentar también las que encontró el bot (no están en estados_fisicos).
+create or replace function public.ef_pedir_recuperacion(p_revisiones text[]) returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  v_id     uuid;
+  v_nombre text;
+  v_rev    text;
+  e        record;
+  n        integer := 0;
+  k        integer;
+begin
+  if not ef_puede() then raise exception 'Sin permiso para estados físicos'; end if;
+  select id, nombre into v_id, v_nombre from usuarios where auth_user_id = auth.uid();
+  foreach v_rev in array coalesce(p_revisiones, '{}') loop
+    select revision, placa, tipo into e
+      from estados_fisicos
+     where revision = v_rev and categoria = 'estado_fisico'
+     limit 1;
+    if not found then
+      update ef_recuperaciones
+         set estado = 'pendiente', error_msg = null, aviso = null,
+             pedido_por = v_id, pedido_por_nombre = v_nombre, updated_at = now()
+       where revision_ihtt = v_rev and estado = 'error';
+      get diagnostics k = row_count;
+      n := n + k;
+      continue;
+    end if;
+    continue when exists (select 1 from ef_revisiones
+                           where revision_ihtt = v_rev and pdf_comprobante is not null);
+    insert into ef_recuperaciones (revision_ihtt, placa, tipo, pedido_por, pedido_por_nombre)
+    values (e.revision, coalesce(e.placa, ''), e.tipo, v_id, v_nombre)
+    on conflict (revision_ihtt) do update
+       set estado = 'pendiente', error_msg = null, aviso = null,
+           pedido_por = excluded.pedido_por, pedido_por_nombre = excluded.pedido_por_nombre,
+           updated_at = now()
+     where ef_recuperaciones.estado = 'error';
+    get diagnostics k = row_count;
+    n := n + k;
+  end loop;
+  return n;
+end $$;
+
 commit;
