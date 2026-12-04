@@ -64,7 +64,7 @@
   function guardarBorrador () {
     clearTimeout(_tGuardar)
     _tGuardar = setTimeout(() => {
-      if (!R) return
+      if (!R || R.solo_ver) return
       const fotos = {}
       for (const [k, f] of Object.entries(FOTOS)) fotos[k] = f.blob
       borradorPut({ R, fotos }).catch(e => console.warn('[ef] borrador', e))
@@ -128,14 +128,21 @@
   // Las fotos se bajan del bucket; las que no se cambien no se vuelven a subir.
   // corregir=true: la revisión ya se emitió con un error. Se abre una COPIA (revisión
   // nueva) para emitir otra en el portal; la anterior queda como reemplazada.
-  async function editar (id, corregir) {
+  // soloVer=true: se abre para mirar (datos y fotos) sin poder cambiar nada. Es para
+  // las que el bot ya está llenando o ya se emitieron. Lo que se tenía abierto se
+  // guarda aparte y vuelve al cerrar.
+  let _previo = null
+  async function editar (id, corregir, soloVer) {
     const { data: r, error } = await sb().from('ef_revisiones').select('*').eq('id', id).single()
     if (error || !r) { toast('No se pudo abrir: ' + ((error && error.message) || 'no existe'), 'error'); return }
     if (corregir) {
       if (r.estado !== 'emitida') { toast('Solo se corrige una revisión ya emitida', 'error'); renderLista(); return }
       const ya = await sb().from('ef_revisiones').select('id, estado').eq('reemplaza_id', id).neq('estado', 'anulada')
       if (ya.data && ya.data.length) { toast('Esta ya tiene una corrección en curso. Editá esa.', 'error'); renderLista(); return }
-    } else if (!['borrador', 'enviada', 'error'].includes(r.estado)) { toast('Ya no se puede editar: el bot la está llenando o ya se emitió', 'error'); renderLista(); return }
+    } else if (!soloVer && !['borrador', 'enviada', 'error'].includes(r.estado)) {
+      toast('El bot ya la está llenando o ya se emitió: se abre solo para ver', 'info')
+      soloVer = true
+    }
     const u = r.unidad || {}, dist = {}
     for (const d of (u.distancias || [])) dist[d.eje] = d.valor
     const ed = {
@@ -168,6 +175,14 @@
     } catch (e) {
       Object.values(fotos).forEach(x => URL.revokeObjectURL(x.url))
       toast('No se pudieron bajar las fotos: ' + (e.message || e), 'error'); return
+    }
+    if (soloVer) {
+      ed.solo_ver = true; ed.estado_ver = r.estado; ed.revision_ver = r.revision_ihtt || ''
+      if (!(R && R.solo_ver)) _previo = { R, FOTOS }
+      else Object.values(FOTOS).forEach(x => URL.revokeObjectURL(x.url))
+      R = ed; FOTOS = fotos; VISTA = 'form'
+      renderForm(); window.scrollTo(0, 0)
+      return
     }
     Object.values(FOTOS).forEach(x => URL.revokeObjectURL(x.url))
     R = ed; FOTOS = fotos; VISTA = 'form'
@@ -527,6 +542,7 @@
       </div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
         <span class="ef-badge ef-b-${esc(r.estado)}">${esc(LBL[r.estado] || r.estado)}</span>
         ${['enviada', 'error'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="editar" data-id="${esc(r.id)}" style="padding:6px 12px">✏️ Editar</button>` : ''}
+        ${['en_portal', 'emitida', 'anulada'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="ver" data-id="${esc(r.id)}" style="padding:6px 12px">👁 Ver</button>` : ''}
         ${r.estado === 'emitida' && esAdmin() ? `<button class="btn btn-ghost" data-act="corregir" data-id="${esc(r.id)}" style="padding:6px 12px">🔁 Corregir</button>` : ''}
       </div></div>`
   }
@@ -547,8 +563,11 @@
     root.innerHTML = `
       <div class="ef-row" style="margin:4px 0 6px">
         <button class="btn btn-ghost" data-act="salir">← Lista</button>
-        <button class="btn btn-ghost" data-act="descartar" style="color:var(--red-fg)">${R.editando ? 'Cancelar edición' : 'Descartar'}</button>
+        ${R.solo_ver ? '' : `<button class="btn btn-ghost" data-act="descartar" style="color:var(--red-fg)">${R.editando ? 'Cancelar edición' : 'Descartar'}</button>`}
       </div>
+      ${R.solo_ver ? `<div class="ef-card" style="border-color:var(--blue-fg, #4a90d9)">👁 <b>Solo para ver</b> · ${esc(LBL[R.estado_ver] || R.estado_ver)}${R.revision_ver ? ' · ' + esc(R.revision_ver) : ''}.
+        No se puede cambiar nada${R.estado_ver === 'en_portal' ? ' mientras el bot la está llenando' : ''}. Tocá una foto para verla en grande.</div>` : ''}
+      <fieldset ${R.solo_ver ? 'disabled' : ''} style="border:0;padding:0;margin:0;min-width:0">
       ${R.era_borrador ? `<div class="ef-card">📝 <b>Borrador.</b> Guardalo las veces que querás; al bot le llega solo cuando tocás <b>Enviar</b>.</div>` : ''}
       ${R.editando && !R.era_borrador ? `<div class="ef-card" style="border-color:var(--gold, #c9a227)">✏️ <b>Editando una revisión ya enviada.</b>
         Los cambios se aplican al tocar <b>Guardar cambios</b>. Si se mandó por error, <b>Pasar a borrador</b> la saca de la cola del bot.
@@ -570,10 +589,11 @@
       </div>
 
       ${f ? renderUnidad() + renderChecklist() + renderFotos() + renderResultado() : ''}
-      <div class="ef-bar"><div class="msg" id="ef-prog"></div>
+      </fieldset>
+      ${R.solo_ver ? '' : `<div class="ef-bar"><div class="msg" id="ef-prog"></div>
         <div style="display:flex;gap:8px;flex-shrink:0">
         <button class="btn btn-ghost" data-act="guardar-borrador" style="padding:14px 14px;font-size:15px" ${f ? '' : 'disabled'}>📝 ${R.editando && !R.era_borrador ? 'Pasar a borrador' : 'Guardar borrador'}</button>
-        <button class="btn btn-gold" data-act="enviar" style="padding:14px 22px;font-size:16px" ${f ? '' : 'disabled'}>${R.editando && !R.era_borrador ? 'Guardar cambios' : R.reemplaza ? 'Enviar corrección' : 'Enviar'}</button></div></div>`
+        <button class="btn btn-gold" data-act="enviar" style="padding:14px 22px;font-size:16px" ${f ? '' : 'disabled'}>${R.editando && !R.era_borrador ? 'Guardar cambios' : R.reemplaza ? 'Enviar corrección' : 'Enviar'}</button></div></div>`}`
     actualizarProgreso()
   }
 
@@ -661,8 +681,8 @@
         <div class="ef-foto">
           ${FOTOS[id] ? `<img src="${FOTOS[id].url}" alt="${esc(d)}" data-act="ver-foto" data-foto-id="${id}" data-titulo="${i + 1}. ${esc(d)}" style="cursor:zoom-in">` : '<div class="ph">📷</div>'}
           <span>${i + 1}. ${esc(d)}</span>
-          <label class="btn ${FOTOS[id] ? 'btn-ghost' : 'btn-gold'}" style="cursor:pointer">${FOTOS[id] ? 'Cambiar' : 'Tomar'}
-            <input type="file" accept="image/*" capture="environment" data-foto="${id}" style="display:none"></label>
+          ${R.solo_ver ? '' : `<label class="btn ${FOTOS[id] ? 'btn-ghost' : 'btn-gold'}" style="cursor:pointer">${FOTOS[id] ? 'Cambiar' : 'Tomar'}
+            <input type="file" accept="image/*" capture="environment" data-foto="${id}" style="display:none"></label>`}
         </div>`).join('')}</div>`
   }
 
@@ -930,6 +950,11 @@
       await editar(el.dataset.id)
       return
     }
+    if (act === 'ver') {
+      el.disabled = true; el.textContent = 'Abriendo…'
+      await editar(el.dataset.id, false, true)
+      return
+    }
     if (act === 'corregir') {
       if (R && R.placa && !confirm(`Tenés sin terminar la revisión de ${R.placa}. Si abrís otra, esa se pierde. ¿Seguir?`)) return
       if (!confirm('Se va a preparar una revisión NUEVA con estos datos para emitirla otra vez en el portal. La anterior queda como reemplazada. ¿Seguir?')) return
@@ -937,7 +962,14 @@
       await editar(el.dataset.id, true)
       return
     }
-    if (act === 'salir') { VISTA = 'lista'; renderLista(); return }   // el borrador queda guardado
+    if (act === 'salir') {
+      if (R && R.solo_ver) {   // vuelve lo que se tenía abierto antes de mirar
+        Object.values(FOTOS).forEach(x => URL.revokeObjectURL(x.url))
+        R = _previo ? _previo.R : null; FOTOS = _previo ? _previo.FOTOS : {}; _previo = null
+      }
+      VISTA = 'lista'; renderLista(); return
+    }   // el borrador queda guardado
+    if (R && R.solo_ver && !['cat', 'ver-foto', 'cerrar-foto', 'pdf'].includes(act)) return
     if (act === 'descartar') {
       if (!confirm(R && R.editando
         ? '¿Cancelar la edición? La revisión enviada queda como estaba.'
