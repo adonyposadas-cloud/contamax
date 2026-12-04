@@ -551,7 +551,8 @@
       </div>
       ${R.era_borrador ? `<div class="ef-card">📝 <b>Borrador.</b> Guardalo las veces que querás; al bot le llega solo cuando tocás <b>Enviar</b>.</div>` : ''}
       ${R.editando && !R.era_borrador ? `<div class="ef-card" style="border-color:var(--gold, #c9a227)">✏️ <b>Editando una revisión ya enviada.</b>
-        Los cambios se aplican al tocar <b>Guardar cambios</b>. Si el bot la empieza a llenar antes, ya no se podrá guardar.</div>` : ''}
+        Los cambios se aplican al tocar <b>Guardar cambios</b>. Si se mandó por error, <b>Pasar a borrador</b> la saca de la cola del bot.
+        Si el bot la empieza a llenar antes, ya no se podrá guardar.</div>` : ''}
       ${R.reemplaza ? `<div class="ef-card" style="border-color:var(--red-fg)">🔁 <b>Corrección de ${esc(R.reemplaza.ihtt || 'una revisión emitida')}.</b>
         Se emite una revisión nueva en el portal. La anterior queda marcada como reemplazada; en el portal hay que eliminarla a mano.</div>` : ''}
 
@@ -571,7 +572,7 @@
       ${f ? renderUnidad() + renderChecklist() + renderFotos() + renderResultado() : ''}
       <div class="ef-bar"><div class="msg" id="ef-prog"></div>
         <div style="display:flex;gap:8px;flex-shrink:0">
-        ${!R.editando || R.era_borrador ? `<button class="btn btn-ghost" data-act="guardar-borrador" style="padding:14px 14px;font-size:15px" ${f ? '' : 'disabled'}>📝 Guardar borrador</button>` : ''}
+        <button class="btn btn-ghost" data-act="guardar-borrador" style="padding:14px 14px;font-size:15px" ${f ? '' : 'disabled'}>📝 ${R.editando && !R.era_borrador ? 'Pasar a borrador' : 'Guardar borrador'}</button>
         <button class="btn btn-gold" data-act="enviar" style="padding:14px 22px;font-size:16px" ${f ? '' : 'disabled'}>${R.editando && !R.era_borrador ? 'Guardar cambios' : R.reemplaza ? 'Enviar corrección' : 'Enviar'}</button></div></div>`
     actualizarProgreso()
   }
@@ -771,6 +772,11 @@
   // borrador=true: se guarda en CONTAMAX a medias (estado 'borrador'); el bot no lo
   // toma hasta que alguien lo abra, lo complete y toque Enviar.
   async function enviar (borrador) {
+    // Pasar a borrador una revisión ya enviada (o con error): sale de la cola del bot
+    // hasta que alguien la vuelva a enviar. La política de la base solo lo deja si
+    // sigue en 'enviada' o 'error' (si el bot ya la tomó, el guardado no se aplica).
+    if (borrador && R.editando && !R.era_borrador &&
+        !confirm('¿Pasar ' + (R.placa || 'esta revisión') + ' a borrador?\n\nEl bot no la va a llenar en el portal hasta que la vuelvas a abrir y toques Enviar.')) return
     if (borrador) {
       const fl = faltantes().filter(x => /^(Placa|Tipo de servicio|Tipo de formulario)/.test(x))
       if (fl.length) { toast('Para guardar el borrador falta: ' + fl.join(' · '), 'error'); return }
