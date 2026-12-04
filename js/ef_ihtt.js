@@ -317,6 +317,7 @@
         <div id="ef-cons-res">${CONSULTA.lista ? htmlIhtt(CONSULTA.lista, CONSULTA) : ''}</div>
       </div>
       <div id="ef-recup"></div>
+      <div id="ef-sinres"></div>
       <div id="ef-pend"></div>
       <div id="ef-borradores"></div>
       <div class="ef-h" id="ef-h-rec">Historial</div>
@@ -344,6 +345,16 @@
     const rbox = $('ef-recup')
     if (rbox && (recs.length || busq.length)) {
       rbox.innerHTML = `<div class="ef-h">Pedidos al bot (${recs.length + busq.length})</div>` + busq.map(tarjetaBusq).join('') + recs.map(tarjetaRecup).join('')
+    }
+    // Placas que el bot buscó y el portal no tiene: lista de consulta, plegada.
+    const sr = await sb().from('ef_busquedas').select(COLS_BUSQ).eq('estado', 'lista').eq('encontradas', 0)
+      .order('lista_at', { ascending: false }).limit(50)
+    const sbox = $('ef-sinres')
+    if (sbox && !sr.error && sr.data && sr.data.length) {
+      sbox.innerHTML = `<details class="ef-card" style="margin-top:10px"><summary style="cursor:pointer;font-size:13px;font-weight:700;color:var(--text2)">
+        🔎 Placas buscadas en el portal sin resultado (${sr.data.length})</summary>
+        ${sr.data.map(b => `<div class="ef-ih-row"><b style="font-family:var(--mono)">${esc(b.placa)}</b>
+          <small style="color:var(--text3)">buscada ${fechaCorta(b.lista_at)} · pedido por ${esc(b.pedido_por_nombre || '')}</small></div>`).join('')}</details>`
     }
     const pbox = $('ef-pend')
     if (pbox && pend.data && pend.data.length) {
@@ -473,9 +484,15 @@
       return `<div style="margin-top:10px;font-size:12px;color:var(--text2)"><span class="ef-badge ef-b-${b.estado}">${b.estado === 'pendiente' ? '🔎 búsqueda pedida al bot' : '🔎 buscando…'}</span>
         <span style="color:var(--text3)">El bot la busca en el portal la próxima vez que corra.</span></div>`
     }
-    const ult = b && b.estado === 'error' ? `<div class="ef-err" style="font-size:12px;margin-top:6px">Última búsqueda (${fechaCorta(b.updated_at || b.created_at)}): ${esc(b.error_msg || 'falló')}</div>`
-      : b && b.estado === 'lista' ? `<div style="font-size:12px;color:var(--text3);margin-top:6px">Última búsqueda en el portal ${fechaCorta(b.lista_at)}: ${b.encontradas} revisión(es), ${b.nuevas} nueva(s).</div>` : ''
-    return `${ult}<button class="btn ${vacia ? 'btn-gold' : 'btn-ghost'}" data-act="buscar-portal" data-placa="${esc(c.placa)}" style="width:100%;margin-top:8px">
+    // Ya se buscó: se muestra la respuesta del portal y no se vuelve a pedir.
+    if (b && b.estado === 'lista') {
+      return `<div style="font-size:12px;color:var(--text3);margin-top:8px">🔎 El bot la buscó en el portal ${fechaCorta(b.lista_at)} (pedido por ${esc(b.pedido_por_nombre || '')}): ${
+        b.encontradas ? `${b.encontradas} revisión(es), ${b.nuevas} nueva(s).` : '<b style="color:var(--text2)">el portal no tiene ninguna revisión de esta placa.</b>'}</div>`
+    }
+    if (b && b.estado === 'error') {
+      return `<div class="ef-err" style="font-size:12px;margin-top:8px">🔎 La búsqueda en el portal falló (${fechaCorta(b.updated_at || b.created_at)}): ${esc(b.error_msg || '')}</div>`
+    }
+    return `<button class="btn ${vacia ? 'btn-gold' : 'btn-ghost'}" data-act="buscar-portal" data-placa="${esc(c.placa)}" style="width:100%;margin-top:8px">
       🔎 ${vacia ? 'Pedir al bot que la busque en el portal' : '¿Falta alguna? Pedir al bot que busque la placa en el portal'}</button>`
   }
 
@@ -507,7 +524,7 @@
   }
 
   function tarjetaBusq (b) {
-    const LB = { pendiente: 'pedida al bot', en_proceso: 'buscando…', error: 'sin resultado' }
+    const LB = { pendiente: 'pedida al bot', en_proceso: 'buscando…', error: 'falló' }
     return `
       <div class="ef-card ef-row"><div>
         <b class="ef-big" style="font-size:17px">${esc(b.placa)}</b> <small style="color:var(--text3)">🔎 buscar en el portal</small><br>
@@ -515,7 +532,6 @@
         ${b.estado === 'error' && b.error_msg ? `<div class="ef-err">${esc(b.error_msg)}</div>` : ''}
       </div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
         <span class="ef-badge ef-b-${esc(b.estado)}">${esc(LB[b.estado] || b.estado)}</span>
-        ${b.estado === 'error' ? `<button class="btn btn-ghost" data-act="buscar-portal" data-placa="${esc(b.placa)}" style="padding:6px 12px">↻ Buscar otra vez</button>` : ''}
       </div></div>`
   }
 

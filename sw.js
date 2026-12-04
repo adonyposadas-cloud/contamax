@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v226-aux-filtro-monto'
+const CACHE_NAME = 'contamax-v227-ef-busq-sinres'
 
 self.addEventListener('install', e => {
   self.skipWaiting()
