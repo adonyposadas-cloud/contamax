@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v225-ef-buscar-placa'
+const CACHE_NAME = 'contamax-v226-aux-filtro-monto'
 
 self.addEventListener('install', e => {
   self.skipWaiting()

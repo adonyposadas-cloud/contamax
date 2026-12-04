@@ -647,8 +647,10 @@ function renderAuxiliarSingle(b, fechaIni, fechaFin) {
   // ── Filtro de búsqueda por descripción o monto (client-side) ──
   document.getElementById(searchId).addEventListener('input', function() {
     const term = this.value.toLowerCase().trim()
-    const rows = document.querySelectorAll('#aux-tbody tr')
+    const rows = document.querySelectorAll('#aux-tbody tr[data-idx]')
     let shown = 0
+    const vienen = document.querySelector('#aux-tbody tr:not([data-idx])')
+    if (vienen) vienen.style.display = term ? 'none' : ''
     rows.forEach(tr => {
       const desc = tr.getAttribute('data-desc') || ''
       const match = !term || _auxCoincide(term, desc, tr.getAttribute('data-monto'))
@@ -697,7 +699,7 @@ function renderAuxiliarMulti(bloques, fechaIni, fechaFin, grandTotalDebe, grandT
           <th style="text-align:right">Debe</th><th style="text-align:right">Haber</th><th style="text-align:right">Saldo</th>
         </tr></thead>
         <tbody>${vienenB ? `
-          <tr style="background:var(--bg2);font-style:italic;color:var(--text2)">
+          <tr class="aux-multi-vienen" style="background:var(--bg2);font-style:italic;color:var(--text2)">
             <td colspan="6" style="text-align:right">Saldo anterior (vienen) al ${fechaIni}</td>
             <td style="text-align:right;font-family:var(--mono);font-weight:600">${fmtL(saldoAntB)}</td>
           </tr>` : ''}${movimientos.map(m => `
@@ -729,12 +731,13 @@ function renderAuxiliarMulti(bloques, fechaIni, fechaFin, grandTotalDebe, grandT
 // Comparador de los filtros del reporte (cuenta única y multicuenta).
 // Acepta texto, monto o ambos:
 //   "gasolina"      -> solo texto
-//   "12655"         -> sin decimales: cualquier monto 12,655.xx (y el texto que lo contenga)
+//   "12655"         -> sin decimales: montos cuya parte entera EMPIEZA con esos dígitos
+//                      (12,655.32 · 126,550.00), así se va cerrando mientras se escribe:
+//                      "61" -> 6,189 y 61,200 · "618" -> 6,189 · "6189" -> 6,189.xx
 //   "12655.32"      -> con decimales: monto exacto
 //   "1,286.43"      -> ignora comas y el prefijo L.
 //   "500-1000"      -> rango de montos
 //   "gasolina 500"  -> descripción con gasolina Y monto 500.xx
-// El monto nunca se compara por substring: 612 no trae 6,120.00.
 function _auxCoincide(term, desc, monto) {
   if (!term) return true
   const _lim = s => String(s).replace(/^l\.?\s*/i, '').replace(/\$/g, '').replace(/,/g, '').trim()
@@ -753,17 +756,18 @@ function _auxCoincide(term, desc, monto) {
   }
   const tokens = term.split(/\s+/).filter(Boolean)
   const nums = tokens
-    .map(t => ({ raw: t, v: _num(t), exacto: _lim(t).includes('.') }))
+    .map(t => ({ raw: t, v: _num(t), ent: _lim(t).split('.')[0], exacto: _lim(t).includes('.') }))
     .filter(x => x.v != null)
   const txt = tokens.filter(t => _num(t) === null)
   if (!txt.every(t => desc.includes(t))) return false
   if (!nums.length) return true
   return nums.every(x => {
-    // Con decimales: coincidencia al centavo. Sin decimales: la parte entera,
-    // así "12655" encuentra 12,655.32 pero nunca 126,550.00.
+    // Con decimales: coincidencia al centavo. Sin decimales: la parte entera
+    // empieza con lo escrito (antes pedía el entero completo y al ir tecleando
+    // "618" no salía 6,189.00 hasta escribir "6189").
     const calzaMonto = x.exacto
       ? Math.abs(m - x.v) < 0.005
-      : Math.floor(m + 0.0000001) === x.v
+      : String(Math.floor(m + 0.0000001)).startsWith(String(parseInt(x.ent, 10)))
     return calzaMonto || desc.includes(x.raw) || desc.includes(x.v.toFixed(2))
   })
 }
@@ -778,6 +782,7 @@ window.filtrarAuxMulti = (val) => {
     tr.style.display = match ? '' : 'none'
     if (match) shown++
   })
+  document.querySelectorAll('.aux-multi-vienen').forEach(tr => { tr.style.display = term ? 'none' : '' })
   // Hide empty blocks
   document.querySelectorAll('.aux-multi-bloque').forEach(bloque => {
     const visibleRows = bloque.querySelectorAll('.aux-multi-row:not([style*="display: none"])')
