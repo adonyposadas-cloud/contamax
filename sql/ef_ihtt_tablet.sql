@@ -510,3 +510,13 @@ begin
 end $$;
 
 commit;
+
+-- 12) VARIOS BOTS A LA VEZ (una PC por bot). Cada bot anota el nombre de su PC
+--     al tomar una revisión, recuperación o búsqueda. Tomar ya es atómico (solo
+--     si sigue libre); esto sirve para que, al arrancar, cada bot destrabe solo
+--     lo suyo y no lo que otro bot está llenando en ese momento.
+begin;
+alter table public.ef_revisiones     add column if not exists bot_pc text;
+alter table public.ef_recuperaciones add column if not exists bot_pc text;
+alter table public.ef_busquedas      add column if not exists bot_pc text;
+commit;
