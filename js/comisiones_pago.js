@@ -12,6 +12,9 @@ const getSb = () => window._sb
 const fmt = (v) => (v || 0).toLocaleString('es-HN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const r2 = (x) => Math.round(x * 100) / 100
+// Se paga en efectivo sin monedas: cada comisión se redondea al múltiplo de
+// L. 5 más cercano (2,011.53 → 2,010 · 873.91 → 875).
+const r5 = (x) => Math.round((+x || 0) / 5) * 5
 
 const CAJA_GENERAL = '110102-001'
 const BANCO = '110103-001'
@@ -33,6 +36,7 @@ const zonaDe = (e) => e.planilla_confidencial
 
 function leerBorrador() {
   try { const b = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); if (b) borr = { ...borr, ...b } } catch (_) {}
+  for (const k of Object.keys(borr.montos || {})) { const v = r5(borr.montos[k]); if (v > 0) borr.montos[k] = v; else delete borr.montos[k] }
 }
 function guardarBorrador() {
   try { localStorage.setItem(LS_KEY, JSON.stringify(borr)) } catch (_) {}
@@ -88,6 +92,7 @@ window.loadComisionesPago = async () => {
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <input type="file" id="com-xlsx" accept=".xlsx,.xls,.csv" style="display:none" onchange="comPagoExcel(this)">
         <button class="btn btn-ghost" onclick="document.getElementById('com-xlsx').click()" title="Llena los montos con la columna &quot;Total a pagar&quot; del reporte de comisiones"><svg class=ico aria-hidden=true><use href=#i-chart-bar></use></svg> Cargar Excel</button>
+        <button class="btn btn-ghost" onclick="comHistToggle()"><svg class=ico aria-hidden=true><use href=#i-notebook></use></svg> Historial</button>
         <button class="btn btn-ghost" onclick="comPagoPartida()"><svg class=ico aria-hidden=true><use href=#i-notebook></use></svg> Armar partida</button>
         <button class="btn btn-gold" onclick="comPagoImprimir()"><svg class=ico aria-hidden=true><use href=#i-printer></use></svg> Imprimir recibos</button>
       </div>
@@ -102,10 +107,11 @@ window.loadComisionesPago = async () => {
       <div class="fld"><label>Fecha de pago</label><input type="date" id="com-fecha" value="${esc(borr.fecha)}"></div>
       <div class="fld"><label>Forma de pago</label><select id="com-forma">
         ${['Efectivo', 'Transferencia', 'Cheque'].map(f => `<option ${borr.forma === f ? 'selected' : ''}>${f}</option>`).join('')}</select></div>
-      <div class="fld"><label>Primer No. de recibo</label><input type="number" id="com-num" min="1" value="${sigNumero()}"></div>
+      <div class="fld"><label>Primer No. de recibo</label><input type="number" id="com-num" min="1" value="" placeholder="…" title="Sale del historial: el mayor número del año + 1"></div>
       <div class="fld"><label>Buscar empleado</label><input id="com-buscar" placeholder="Nombre o sección…"></div>
       <label style="display:flex;gap:6px;align-items:center;font-size:13px;padding-bottom:8px"><input type="checkbox" id="com-solo"> Solo con monto</label>
     </div>
+    <div id="com-hist" style="display:none"></div>
     <div id="com-imp" style="display:none"></div>
     <div id="com-per-txt" style="font-size:13px;color:var(--gold);margin-top:8px">Período: ${esc(borr.periodo)}</div>
     <div class="table-wrap" style="margin-top:8px">
@@ -130,6 +136,8 @@ window.loadComisionesPago = async () => {
     borr.forma = document.getElementById('com-forma').value
     guardarBorrador()
   }
+  refrescarNumero()
+  document.getElementById('com-fecha').addEventListener('change', () => refrescarNumero())
   ;['com-desde', 'com-hasta', 'com-fecha', 'com-forma'].forEach(id => document.getElementById(id).addEventListener('change', onCab))
   document.getElementById('com-buscar').addEventListener('input', pintar)
   document.getElementById('com-solo').addEventListener('change', pintar)
@@ -156,15 +164,18 @@ function pintar() {
       <td><strong>${esc(e.nombre)}</strong>${e.planilla_confidencial ? ' <span style="color:var(--purple-fg,#a78bfa);font-size:11px">🔒 CONF</span>' : ''}</td>
       <td style="font-size:12px;color:var(--text2)">${esc(e.seccion || '')}</td>
       <td style="font-size:12px;font-family:var(--mono);color:var(--text3)">${cuentaComision(e.seccion)}</td>
-      <td style="text-align:right"><input type="number" step="0.01" min="0" data-com="${e.id}" value="${borr.montos[e.id] || ''}" placeholder="0.00"
+      <td style="text-align:right"><input type="number" step="5" min="0" data-com="${e.id}" value="${borr.montos[e.id] || ''}" placeholder="0.00"
         style="width:130px;text-align:right;font-family:var(--mono)" onfocus="this.select()"></td>
       <td><input data-con="${e.id}" value="${esc(borr.conceptos[e.id] || '')}" placeholder="Ej: mano de obra órdenes 56300-56346" style="width:100%"></td>
     </tr>`).join('') : '<tr><td colspan="5" style="padding:16px;color:var(--text3)">Ningún empleado coincide.</td></tr>'
-  tb.querySelectorAll('[data-com]').forEach(i => i.addEventListener('input', () => {
-    const v = r2(parseFloat(i.value) || 0)
-    if (v > 0) borr.montos[i.dataset.com] = v; else delete borr.montos[i.dataset.com]
-    guardarBorrador(); totales()
-  }))
+  tb.querySelectorAll('[data-com]').forEach(i => {
+    i.addEventListener('input', () => {
+      const v = r5(parseFloat(i.value) || 0)
+      if (v > 0) borr.montos[i.dataset.com] = v; else delete borr.montos[i.dataset.com]
+      guardarBorrador(); totales()
+    })
+    i.addEventListener('change', () => { i.value = borr.montos[i.dataset.com] || '' })
+  })
   tb.querySelectorAll('[data-con]').forEach(i => i.addEventListener('input', () => {
     if (i.value.trim()) borr.conceptos[i.dataset.con] = i.value; else delete borr.conceptos[i.dataset.con]
     guardarBorrador()
@@ -277,7 +288,9 @@ function pintarImport() {
   const usados = {}
   comImp.filas.forEach(r => { if (r.emp && r.total > 0) usados[r.emp] = (usados[r.emp] || 0) + 1 })
   const sinElegir = comImp.filas.filter(r => !r.emp && r.total > 0)
-  const totCarga = r2(comImp.filas.filter(r => r.emp).reduce((s, r) => s + r.total, 0))
+  const porEmp = {}
+  comImp.filas.forEach(r => { if (r.emp && r.total > 0) porEmp[r.emp] = (porEmp[r.emp] || 0) + r.total })
+  const totCarga = Object.values(porEmp).reduce((s, v) => s + r5(v), 0)
   const totExcel = r2(comImp.filas.reduce((s, r) => s + r.total, 0))
   box.style.display = ''
   box.innerHTML = `<div class="form-card" style="margin-top:12px;border-color:var(--gold)">
@@ -292,10 +305,11 @@ function pintarImport() {
     </div>
     ${sinElegir.length ? `<div style="font-size:12px;color:var(--amber);margin-bottom:6px">${sinElegir.length} nombre(s) con monto sin empleado: no se cargan hasta que elijas uno.</div>` : ''}
     <div class="table-wrap"><table>
-      <thead><tr><th>Nombre en el Excel</th><th style="text-align:right">Total a pagar</th><th>Empleado</th><th></th></tr></thead>
+      <thead><tr><th>Nombre en el Excel</th><th style="text-align:right">Total a pagar</th><th style="text-align:right">A pagar (al 5)</th><th>Empleado</th><th></th></tr></thead>
       <tbody>${comImp.filas.map((r, i) => `<tr style="${r.total > 0 ? '' : 'opacity:.5'}">
         <td>${esc(r.nombre)}</td>
         <td style="text-align:right;font-family:var(--mono)">${fmt(r.total)}</td>
+        <td style="text-align:right;font-family:var(--mono);color:var(--gold)">${fmt(r5(r.total))}</td>
         <td><select data-imp="${i}" style="min-width:240px;${!r.emp && r.total > 0 ? 'border-color:var(--amber)' : ''}">
           <option value="">— no cargar —</option>
           ${ops.map(e => `<option value="${e.id}" ${r.emp === e.id ? 'selected' : ''}>${esc(e.nombre)} · ${esc(e.seccion || '')}</option>`).join('')}
@@ -319,6 +333,7 @@ window.comImpAplicar = () => {
   const borrar = document.getElementById('com-imp-borrar')?.checked
   const sum = {}
   comImp.filas.forEach(r => { if (r.emp && r.total > 0) sum[r.emp] = r2((sum[r.emp] || 0) + r.total) })
+  for (const k of Object.keys(sum)) { sum[k] = r5(sum[k]); if (!sum[k]) delete sum[k] }
   if (!Object.keys(sum).length) { window.toast?.('Ninguna fila tiene empleado elegido', 'error'); return }
   if (borrar) borr.montos = {}
   Object.assign(borr.montos, sum)
@@ -370,41 +385,36 @@ function letras(n) {
   return (p.join(' ') || 'CERO') + ` LEMPIRAS CON ${String(cent).padStart(2, '0')}/100`
 }
 
-function recibo(e, num, etiqueta) {
-  const m = borr.montos[e.id]
-  const fecha = borr.fecha ? new Date(borr.fecha + 'T12:00').toLocaleDateString('es-HN', { day: '2-digit', month: 'long', year: 'numeric' }) : ''
-  const det = borr.conceptos[e.id] || ''
+// d = { numero, nombre, identidad, seccion, periodo, forma, fecha (ISO), monto, detalle }
+function recibo(d, etiqueta) {
+  const m = d.monto
+  const fecha = d.fecha ? new Date(d.fecha + 'T12:00').toLocaleDateString('es-HN', { day: '2-digit', month: 'long', year: 'numeric' }) : ''
   return `<div class="v">
     <div class="v-head">
       <div><div class="v-emp">TECNIMAX</div><div>RTN 08019010278503</div></div>
-      <div class="v-tit">RECIBO DE PAGO DE COMISIONES<small>No. ${esc(num)}</small><small>Fecha: ${esc(fecha)}</small></div>
+      <div class="v-tit">RECIBO DE PAGO DE COMISIONES<small>No. ${esc(d.numero)}</small><small>Fecha: ${esc(fecha)}</small></div>
     </div>
     <div class="v-dat">
-      <div><b>Empleado:</b> ${esc(e.nombre)}</div><div><b>Identidad:</b> ${esc(e.identidad || '')}</div>
-      <div><b>Sección:</b> ${esc(e.seccion || '')}</div><div><b>Período:</b> ${esc(borr.periodo)}</div>
-      <div><b>Forma de pago:</b> ${esc(borr.forma)}</div>
+      <div><b>Empleado:</b> ${esc(d.nombre)}</div><div><b>Identidad:</b> ${esc(d.identidad || '')}</div>
+      <div><b>Sección:</b> ${esc(d.seccion || '')}</div><div><b>Período:</b> ${esc(d.periodo)}</div>
+      <div><b>Forma de pago:</b> ${esc(d.forma)}</div>
     </div>
     <table><thead><tr><th>Concepto</th><th class="n">Monto L.</th></tr></thead>
-      <tbody><tr><td>Comisiones del período ${esc(borr.periodo)}${det ? ' — ' + esc(det) : ''}</td><td class="n">${fmt(m)}</td></tr></tbody>
+      <tbody><tr><td>Comisiones del período ${esc(d.periodo)}${d.detalle ? ' — ' + esc(d.detalle) : ''}</td><td class="n">${fmt(m)}</td></tr></tbody>
       <tfoot><tr><td><b>NETO RECIBIDO</b></td><td class="n"><b>L. ${fmt(m)}</b></td></tr></tfoot></table>
     <div class="v-rec">Recibí de <b>TECNIMAX</b> la cantidad de <b>${letras(m)}</b> (L. ${fmt(m)}) en concepto de comisiones correspondientes al
-      período <b>${esc(borr.periodo)}</b>, calculadas según la política de comisiones vigente.</div>
-    <div class="v-firmas"><div>Firma del empleado<br>Identidad: ${esc(e.identidad || '')}</div><div>Entregado / autorizado por</div></div>
+      período <b>${esc(d.periodo)}</b>, calculadas según la política de comisiones vigente.</div>
+    <div class="v-firmas"><div>Firma del empleado<br>Identidad: ${esc(d.identidad || '')}</div><div>Entregado / autorizado por</div></div>
     <div class="v-copia">${etiqueta}</div>
   </div>`
 }
 
-window.comPagoImprimir = () => {
-  const l = conMonto()
-  if (!l.length) { window.toast?.('Ningún empleado tiene monto de comisión', 'info'); return }
-  if (!borr.desde || !borr.hasta || borr.hasta < borr.desde) { window.toast?.('Revisá las fechas del período', 'error'); return }
-  const ini = parseInt(document.getElementById('com-num')?.value) || 1
-  const anio = (borr.fecha || '').slice(0, 4) || new Date().getFullYear()
-  const numDe = i => `COM-${anio}-${String(ini + i).padStart(3, '0')}`
-  // Solo originales: dos empleados por hoja carta, con línea de corte
+// Imprime los recibos (dos por hoja carta) desde un iframe oculto; al terminar
+// llama a despues() (si se dio).
+function imprimirRecibos(lista, etiqueta, despues) {
   const pares = []
-  for (let i = 0; i < l.length; i += 2) pares.push([i, i + 1].filter(k => k < l.length))
-  const paginas = pares.map(p => `<div class="pag">${p.map(k => recibo(l[k], numDe(k), 'ORIGINAL')).join('<div class="corte"></div>')}</div>`).join('')
+  for (let i = 0; i < lista.length; i += 2) pares.push([i, i + 1].filter(k => k < lista.length))
+  const paginas = pares.map(p => `<div class="pag">${p.map(k => recibo(lista[k], etiqueta)).join('<div class="corte"></div>')}</div>`).join('')
   const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Recibos de comisiones</title><style>
     @page { size: letter; margin: 10mm; }
     body { margin:0; font:12px/1.4 Arial, sans-serif; color:#000; }
@@ -421,7 +431,6 @@ window.comPagoImprimir = () => {
     .v-firmas div { border-top:1px solid #000; padding-top:3px; }
     .v-copia { font-size:10px; text-align:right; margin-top:6px; }
   </style></head><body>${paginas}</body></html>`
-  // Imprimir desde un iframe oculto (no lo frena el bloqueador de ventanas)
   let fr = document.getElementById('com-print-frame')
   if (fr) fr.remove()
   fr = document.createElement('iframe')
@@ -429,13 +438,156 @@ window.comPagoImprimir = () => {
   fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'
   document.body.appendChild(fr)
   fr.contentDocument.open(); fr.contentDocument.write(html); fr.contentDocument.close()
-  setTimeout(() => {
-    fr.contentWindow.focus(); fr.contentWindow.print()
-    if (confirm(`¿Se imprimieron bien los ${l.length} recibo(s) (${numDe(0)} a ${numDe(l.length - 1)})?\nAsí el próximo pago sigue con el ${numDe(l.length)}.`)) {
-      try { localStorage.setItem(LS_NUM, String(ini + l.length)) } catch (_) {}
-      const n = document.getElementById('com-num'); if (n) n.value = ini + l.length
-    }
-  }, 300)
+  setTimeout(() => { fr.contentWindow.focus(); fr.contentWindow.print(); despues?.() }, 300)
+}
+
+// ══════════════════════════════════════════════
+// ── CORRELATIVO E HISTORIAL (tabla comisiones_recibos)
+// ── Cada recibo impreso y confirmado queda registrado con su número. El
+// ── siguiente número sale del historial (el mayor del año + 1), en cualquier
+// ── PC. Si la tabla aún no existe se usa el contador de este navegador.
+// ══════════════════════════════════════════════
+let histOk = true   // false si la tabla no existe
+const anioDe = (f) => parseInt((f || '').slice(0, 4)) || new Date().getFullYear()
+const numDe = (anio, n) => `COM-${anio}-${String(n).padStart(3, '0')}`
+
+async function siguienteNumero(anio) {
+  const { data, error } = await getSb().from('comisiones_recibos').select('correlativo')
+    .eq('anio', anio).order('correlativo', { ascending: false }).limit(1)
+  histOk = !error
+  const local = sigNumero()
+  if (error) return local
+  return (data?.[0]?.correlativo || 0) + 1
+}
+async function refrescarNumero() {
+  const n = document.getElementById('com-num')
+  if (!n) return
+  n.value = await siguienteNumero(anioDe(borr.fecha))
+}
+window._comRefrescarNumero = refrescarNumero
+
+window.comPagoImprimir = async () => {
+  const l = conMonto()
+  if (!l.length) { window.toast?.('Ningún empleado tiene monto de comisión', 'info'); return }
+  if (!borr.desde || !borr.hasta || borr.hasta < borr.desde) { window.toast?.('Revisá las fechas del período', 'error'); return }
+  const ini = parseInt(document.getElementById('com-num')?.value) || 1
+  const anio = anioDe(borr.fecha)
+  const nums = l.map((_, i) => ini + i)
+  // No repetir números que ya están en el historial
+  const { data: usados, error } = await getSb().from('comisiones_recibos').select('numero')
+    .eq('anio', anio).in('correlativo', nums)
+  histOk = !error
+  if (usados?.length) {
+    const sig = await siguienteNumero(anio)
+    window.toast?.(`Los números ${usados.map(u => u.numero).join(', ')} ya están en el historial. El siguiente libre es el ${numDe(anio, sig)}.`, 'error')
+    const n = document.getElementById('com-num'); if (n) n.value = sig
+    return
+  }
+  const lista = l.map((e, i) => ({
+    numero: numDe(anio, nums[i]), correlativo: nums[i], empleado_id: e.id, nombre: e.nombre, identidad: e.identidad || '',
+    seccion: e.seccion || '', periodo: borr.periodo, forma: borr.forma, fecha: borr.fecha, monto: borr.montos[e.id],
+    detalle: borr.conceptos[e.id] || ''
+  }))
+  imprimirRecibos(lista, 'ORIGINAL', async () => {
+    const ultimo = nums[nums.length - 1]
+    if (!confirm(`¿Se imprimieron bien los ${l.length} recibo(s) (${lista[0].numero} a ${lista[lista.length - 1].numero})?\nQuedan en el historial y el próximo pago sigue con el ${numDe(anio, ultimo + 1)}.`)) return
+    try { localStorage.setItem(LS_NUM, String(ultimo + 1)) } catch (_) {}
+    const prof = window._currentProfile?.() || {}
+    const lote = (crypto?.randomUUID && crypto.randomUUID()) || null
+    const filas = lista.map(d => ({
+      numero: d.numero, anio, correlativo: d.correlativo, lote, empleado_id: d.empleado_id, empleado_nombre: d.nombre,
+      identidad: d.identidad, seccion: d.seccion, periodo: d.periodo, desde: borr.desde, hasta: borr.hasta,
+      fecha_pago: d.fecha || null, forma_pago: d.forma, monto: d.monto, detalle: d.detalle || null,
+      creado_por: prof.id || null, creado_por_nombre: prof.nombre || null
+    }))
+    const { error: e2 } = await getSb().from('comisiones_recibos').insert(filas)
+    if (e2) window.toast?.('No se guardó en el historial: ' + e2.message, 'error')
+    else { window.toast?.(`${filas.length} recibo(s) guardados en el historial`, 'success'); window.logActividad?.('comisiones_recibos', 'rrhh', `${lista[0].numero} a ${lista[lista.length - 1].numero} · L. ${fmt(lista.reduce((s, d) => s + d.monto, 0))}`) }
+    refrescarNumero()
+    if (document.getElementById('com-hist')?.style.display !== 'none') cargarHistorial()
+  })
+}
+
+// ── Historial: un renglón por impresión (lote), con sus recibos al abrirlo ──
+let histData = [], histAbierto = null
+window.comHistToggle = () => {
+  const box = document.getElementById('com-hist')
+  if (!box) return
+  if (box.style.display !== 'none') { box.style.display = 'none'; return }
+  box.style.display = ''
+  cargarHistorial()
+}
+async function cargarHistorial() {
+  const box = document.getElementById('com-hist')
+  if (!box) return
+  box.innerHTML = '<div class="form-card" style="margin-top:12px;color:var(--text3)">Cargando historial…</div>'
+  const { data, error } = await getSb().from('comisiones_recibos').select('*')
+    .order('anio', { ascending: false }).order('correlativo', { ascending: false }).limit(1000)
+  if (error) { box.innerHTML = `<div class="form-card" style="margin-top:12px;color:var(--amber)">No se pudo leer el historial: ${esc(error.message)}. Corre sql/comisiones_recibos.sql en Supabase.</div>`; return }
+  histData = data || []
+  pintarHistorial()
+}
+function pintarHistorial() {
+  const box = document.getElementById('com-hist')
+  if (!box) return
+  const lotes = []
+  const idx = {}
+  histData.forEach(r => {
+    const k = r.lote || r.id
+    if (!idx[k]) { idx[k] = { k, recibos: [] }; lotes.push(idx[k]) }
+    idx[k].recibos.push(r)
+  })
+  const filas = lotes.map(L => {
+    const rs = [...L.recibos].sort((a, b) => a.correlativo - b.correlativo), r0 = rs[0]
+    const vivos = rs.filter(r => !r.anulado)
+    const tot = r2(vivos.reduce((s, r) => s + (+r.monto || 0), 0))
+    const rango = rs.length > 1 ? `${r0.numero} a ${rs[rs.length - 1].numero}` : r0.numero
+    const abierto = histAbierto === L.k
+    return `<tr style="cursor:pointer" onclick="comHistAbrir('${L.k}')">
+        <td style="white-space:nowrap">${esc(r0.fecha_pago || '')}</td>
+        <td>${esc(r0.periodo || '')}</td>
+        <td style="font-family:var(--mono);font-size:12px;white-space:nowrap">${esc(rango)}</td>
+        <td style="text-align:center">${vivos.length}${vivos.length < rs.length ? ` <span style="color:var(--red);font-size:11px">(${rs.length - vivos.length} anulado)</span>` : ''}</td>
+        <td style="text-align:right;font-family:var(--mono)">${fmt(tot)}</td>
+        <td style="font-size:12px">${esc(r0.forma_pago || '')}</td>
+        <td style="font-size:12px;color:var(--text3)">${esc(r0.creado_por_nombre || '')}</td>
+        <td onclick="event.stopPropagation()"><button class="btn btn-ghost" style="font-size:11px;padding:3px 8px" onclick="comHistReimprimir('${L.k}')">Reimprimir</button></td>
+      </tr>${abierto ? `<tr><td colspan="8" style="background:var(--bg3)"><table style="width:100%">
+        <thead><tr><th>No.</th><th>Empleado</th><th>Sección</th><th style="text-align:right">Monto</th><th>Detalle</th><th></th></tr></thead>
+        <tbody>${rs.map(r => `<tr style="${r.anulado ? 'opacity:.5;text-decoration:line-through' : ''}">
+          <td style="font-family:var(--mono);font-size:12px">${esc(r.numero)}</td><td>${esc(r.empleado_nombre)}</td>
+          <td style="font-size:12px">${esc(r.seccion || '')}</td><td style="text-align:right;font-family:var(--mono)">${fmt(+r.monto)}</td>
+          <td style="font-size:12px">${esc(r.detalle || '')}</td>
+          <td>${r.anulado ? '<span style="font-size:11px;color:var(--red)">anulado</span>' : `<button class="btn btn-ghost" style="font-size:11px;padding:2px 8px;color:var(--red)" onclick="comHistAnular('${r.id}')">Anular</button>`}</td>
+        </tr>`).join('')}</tbody></table></td></tr>` : ''}`
+  }).join('')
+  const totAnio = {}
+  histData.filter(r => !r.anulado).forEach(r => { totAnio[r.anio] = (totAnio[r.anio] || 0) + (+r.monto || 0) })
+  box.innerHTML = `<div class="form-card" style="margin-top:12px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px">
+      <strong>Historial de recibos de comisiones</strong>
+      <span style="font-size:12px;color:var(--text3)">${Object.entries(totAnio).sort((a, b) => b[0] - a[0]).map(([a, t]) => `${a}: L. ${fmt(r2(t))}`).join(' · ')}</span>
+    </div>
+    ${lotes.length ? `<div class="table-wrap" style="max-height:420px;overflow-y:auto"><table>
+      <thead><tr><th>Pago</th><th>Período</th><th>Recibos</th><th style="text-align:center">Cant.</th><th style="text-align:right">Total L.</th><th>Forma</th><th>Por</th><th></th></tr></thead>
+      <tbody>${filas}</tbody></table></div>` : '<div style="color:var(--text3);font-size:13px">Todavía no hay recibos en el historial. Se guardan al confirmar que se imprimieron bien.</div>'}
+  </div>`
+}
+window.comHistAbrir = (k) => { histAbierto = histAbierto === k ? null : k; pintarHistorial() }
+window.comHistReimprimir = (k) => {
+  const rs = histData.filter(r => (r.lote || r.id) === k && !r.anulado).sort((a, b) => a.correlativo - b.correlativo)
+  if (!rs.length) { window.toast?.('No hay recibos vigentes en ese pago', 'info'); return }
+  imprimirRecibos(rs.map(r => ({ numero: r.numero, nombre: r.empleado_nombre, identidad: r.identidad, seccion: r.seccion, periodo: r.periodo,
+    forma: r.forma_pago, fecha: r.fecha_pago, monto: +r.monto, detalle: r.detalle })), 'COPIA')
+}
+window.comHistAnular = async (id) => {
+  const r = histData.find(x => x.id === id)
+  if (!r || !confirm(`¿Anular el recibo ${r.numero} de ${r.empleado_nombre} (L. ${fmt(+r.monto)})?\nEl número queda usado y no se vuelve a dar.`)) return
+  const { error } = await getSb().from('comisiones_recibos').update({ anulado: true }).eq('id', id)
+  if (error) { window.toast?.('No se pudo anular: ' + error.message, 'error'); return }
+  r.anulado = true
+  window.logActividad?.('comisiones_recibo_anulado', 'rrhh', `${r.numero} · ${r.empleado_nombre} · L. ${fmt(+r.monto)}`)
+  pintarHistorial()
 }
 
 // ── Partida del pago: DEBE gasto por empleado (cuenta y centro de su sección) · HABER caja o banco ──
