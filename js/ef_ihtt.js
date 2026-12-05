@@ -691,6 +691,8 @@
         <div class="ef-f"><label class="req">Placa</label>
           <div style="display:flex;gap:8px"><input class="ef-in ef-big" data-f="placa" value="${esc(R.placa)}" maxlength="8" autocapitalize="characters" autocomplete="off" placeholder="ABC1234">
           <button class="btn btn-gold" data-act="buscar" style="white-space:nowrap">Buscar historial</button></div></div>
+        ${R.solo_ver ? '' : `<button type="button" class="btn btn-ghost" data-act="leer-boleta" style="width:100%;margin-top:8px">📷 Leer boleta</button>
+          <small style="display:block;color:var(--text3);margin-top:4px">Tomale foto a la boleta del IP: llena placa, marca, modelo, año, color, motor, chasis, VIN, cilindraje y propietario.</small>`}
         <div id="ef-hist">${renderHist()}</div>
         <div class="ef-f" style="margin-top:12px"><label class="req">Tipo de servicio</label>
           ${seg('servicio_id', c.servicios.map(s => [s[0], s[1]]), R.servicio_id)}</div>
@@ -785,12 +787,135 @@
       }).join('')}`
   }
 
-  // En celular el botón no fuerza la cámara: el teléfono pregunta Cámara o
-  // Galería (en iPhone, capture no deja llegar al carrete). En la tablet abre
-  // la cámara directo, como siempre.
+  // Celular: pantalla táctil y angosta. Ahí el botón de foto pregunta Cámara o
+  // Galería con una hoja propia: el Samsung, sin capture, abre solo la galería,
+  // y en iPhone capture no deja llegar al carrete. En la tablet, cámara directo.
   function esCelular () {
     const corto = Math.min(screen.width, screen.height)
     return matchMedia('(pointer: coarse)').matches && corto < 600
+  }
+
+  // Abre la cámara o la galería con un campo temporal. Se llama en el mismo
+  // toque (sin await antes), si no el navegador lo bloquea.
+  function abrirSelector (camara, alElegir) {
+    const inp = document.createElement('input')
+    inp.type = 'file'; inp.accept = 'image/*'
+    if (camara) inp.setAttribute('capture', 'environment')
+    inp.onchange = () => { const f = inp.files && inp.files[0]; if (f) alElegir(f) }
+    inp.click()
+  }
+  function cerrarHoja () { const m = $('ef-hoja'); if (m) m.remove() }
+  function elegirFoto (titulo, alElegir) {
+    if (!esCelular()) { abrirSelector(true, alElegir); return }
+    cerrarHoja()
+    const m = document.createElement('div'); m.id = 'ef-hoja'
+    m.style.cssText = 'position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.55);display:flex;align-items:flex-end'
+    m.innerHTML = `<div style="background:var(--bg2);width:100%;padding:16px 16px 24px;border-radius:16px 16px 0 0;display:flex;flex-direction:column;gap:10px">
+      <b style="font-size:15px;color:var(--text)">${esc(titulo)}</b>
+      <button type="button" class="btn btn-gold" data-hoja="cam" style="padding:14px;font-size:16px">📷 Tomar con la cámara</button>
+      <button type="button" class="btn btn-ghost" data-hoja="gal" style="padding:14px;font-size:16px">🖼 Elegir de la galería</button>
+      <button type="button" class="btn btn-ghost" data-hoja="x" style="padding:10px">Cancelar</button></div>`
+    m.addEventListener('click', ev => {
+      const b = ev.target.closest('[data-hoja]')
+      if (!b && ev.target !== m) return
+      cerrarHoja()
+      if (b && b.dataset.hoja !== 'x') abrirSelector(b.dataset.hoja === 'cam', alElegir)
+    })
+    document.body.appendChild(m)
+  }
+
+  async function ponerFoto (id, file) {
+    try {
+      const blob = await comprimir(file)
+      if (FOTOS[id]) URL.revokeObjectURL(FOTOS[id].url)
+      FOTOS[id] = { blob, url: URL.createObjectURL(blob) }
+      if (R.fotos_orig) delete R.fotos_orig[id]   // foto nueva: hay que subirla
+      const y = window.scrollY; renderForm(); window.scrollTo(0, y); guardarBorrador()
+    } catch (e) { toast(e.message || String(e), 'error') }
+  }
+
+  // ── Leer la boleta del IP con la cámara ─────────────────────────────────────
+  // La foto va a la función de Supabase (código en supabase/functions/ef-leer-boleta), que la lee con Claude y
+  // devuelve los datos del vehículo. Solo llena lo que está vacío; lo que ya
+  // tenía otro valor lo avisa. La foto queda también como "Boleta de Revisión".
+  const FOTO_BOLETA = 'FTO-07'
+  const FN_BOLETA = 'hyper-responder'   // nombre que le quedó a la función en Supabase (no se puede cambiar)
+  async function leerBoleta (file) {
+    const marcar = (txt, dis) => document.querySelectorAll('#view-ef-ihtt [data-act="leer-boleta"]').forEach(b => { b.disabled = dis; b.textContent = txt })
+    marcar('⏳ Leyendo boleta…', true)
+    try {
+      const blob = await comprimir(file)
+      const b64 = await new Promise((ok, mal) => {
+        const r = new FileReader()
+        r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => mal(new Error('No pude leer la foto'))
+        r.readAsDataURL(blob)
+      })
+      const { data, error } = await sb().functions.invoke(FN_BOLETA, { body: { imagen: b64, tipo: blob.type || 'image/jpeg' } })
+      if (error) {
+        let m = error.message
+        try { const j = await error.context.json(); if (j && j.error) m = j.error } catch (e) {}
+        throw new Error(m)
+      }
+      const d = data && data.datos
+      if (!d || !d.es_boleta) throw new Error('no parece la boleta del Instituto de la Propiedad. Tomala completa, derecha y con buena luz.')
+      if (!R) return
+      await aplicarBoleta(d, blob)
+    } catch (e) {
+      toast('No se pudo leer la boleta: ' + (e.message || e), 'error')
+    } finally { marcar('📷 Leer boleta', false) }
+  }
+
+  async function aplicarBoleta (d, blob) {
+    const txt = v => String(v || '').trim().toUpperCase().replace(/\s+/g, ' ')
+    const solo = (v, re) => txt(v).replace(re, '')
+    const placa = solo(d.placa, /[^A-Z0-9]/g)
+    const avisos = []
+    // Placa primero: si estaba vacía, se busca su historial (que prellena) y
+    // después la boleta completa lo que haya quedado vacío.
+    if (placa.length >= 6) {
+      const actual = solo(R.placa, /[^A-Z0-9]/g)
+      if (!actual) { R.placa = placa; await buscarHistorial() }
+      else if (actual !== placa) avisos.push(`la placa de la boleta es ${placa}`)
+    }
+    // Marca y color: con el nombre exacto del IHTT si está en su lista; si no,
+    // como viene, y la pantalla lo marca en rojo con sugerencias para elegir
+    // (no se adivina: "NEGRO BLANCO GRIS" no es "NEGRO ROJO FRANJA BLANCO GRIS").
+    const delCatalogo = (lista, v) => {
+      if (!v) return ''
+      const p = buscarPar(lista, v)
+      return p ? p[1] : v
+    }
+    const chasis = solo(d.chasis, /[^A-Z0-9]/g)
+    const vin = solo(d.vin, /[^A-Z0-9]/g) || (chasis.length === 17 ? chasis : '')
+    const ident = solo(d.propietario_identificacion, /\D/g)
+    const anio = solo(d.anio, /\D/g)
+    const valores = {
+      'unidad.marca': delCatalogo(C().marcas, txt(d.marca)),
+      'unidad.modelo': txt(d.modelo),
+      'unidad.anio': C().anios.map(String).includes(anio) ? anio : '',
+      'unidad.tipo': txt(d.tipo),
+      'unidad.color': delCatalogo(C().colores, txt(d.color)),
+      'unidad.motor': solo(d.motor, /[^A-Z0-9]/g),
+      'unidad.chasis': chasis,
+      'unidad.vin': vin,
+      'unidad.cilindraje': solo(d.cilindraje, /\D/g),
+      propietario_nombre: txt(d.propietario_nombre),
+      propietario_rtn: ident.length === 14 ? ident : ''
+    }
+    const nombres = { 'unidad.marca': 'marca', 'unidad.modelo': 'modelo', 'unidad.anio': 'año', 'unidad.tipo': 'tipo', 'unidad.color': 'color', 'unidad.motor': 'motor', 'unidad.chasis': 'chasis', 'unidad.vin': 'VIN', 'unidad.cilindraje': 'cilindraje', propietario_nombre: 'propietario', propietario_rtn: 'RTN del propietario' }
+    let n = 0
+    for (const [path, v] of Object.entries(valores)) {
+      if (!v) continue
+      const ahora = String(path.split('.').reduce((o, k) => (o || {})[k], R) || '').trim().toUpperCase()
+      if (!ahora) { setPath(path, v); n++ } else if (ahora.replace(/[^A-Z0-9]/g, '') !== v.replace(/[^A-Z0-9]/g, '')) avisos.push(`${nombres[path]}: la boleta dice ${v}`)
+    }
+    if (!FOTOS[FOTO_BOLETA]) {   // la misma foto sirve de "Boleta de Revisión"
+      FOTOS[FOTO_BOLETA] = { blob, url: URL.createObjectURL(blob) }
+      if (R.fotos_orig) delete R.fotos_orig[FOTO_BOLETA]
+    }
+    const y = window.scrollY; renderForm(); window.scrollTo(0, y); guardarBorrador()
+    toast(n ? `Boleta leída: llené ${n} dato(s). Revisalos contra la boleta.` : 'Boleta leída: no había datos vacíos que llenar.', 'success')
+    if (avisos.length) toast('Distinto a lo que ya estaba (no lo cambié): ' + avisos.join(' · '), 'error')
   }
 
   function renderFotos () {
@@ -800,8 +925,10 @@
         <div class="ef-foto">
           ${FOTOS[id] ? `<img src="${FOTOS[id].url}" alt="${esc(d)}" data-act="ver-foto" data-foto-id="${id}" data-titulo="${i + 1}. ${esc(d)}" style="cursor:zoom-in">` : '<div class="ph">📷</div>'}
           <span>${i + 1}. ${esc(d)}</span>
-          ${R.solo_ver ? '' : `<label class="btn ${FOTOS[id] ? 'btn-ghost' : 'btn-gold'}" style="cursor:pointer">${FOTOS[id] ? 'Cambiar' : 'Tomar'}
-            <input type="file" accept="image/*" ${esCelular() ? '' : 'capture="environment"'} data-foto="${id}" style="display:none"></label>`}
+          ${R.solo_ver ? '' : esCelular()
+            ? `<button type="button" class="btn ${FOTOS[id] ? 'btn-ghost' : 'btn-gold'}" data-act="foto-elegir" data-foto-id="${id}" data-titulo="${esc(d)}">${FOTOS[id] ? 'Cambiar' : 'Tomar'}</button>`
+            : `<label class="btn ${FOTOS[id] ? 'btn-ghost' : 'btn-gold'}" style="cursor:pointer">${FOTOS[id] ? 'Cambiar' : 'Tomar'}
+            <input type="file" accept="image/*" capture="environment" data-foto="${id}" style="display:none"></label>`}
         </div>`).join('')}</div>`
   }
 
@@ -1024,6 +1151,8 @@
     const el = ev.target.closest('#view-ef-ihtt [data-act]'); if (!el) return
     const act = el.dataset.act
     if (act === 'cerrar-foto') { cerrarFoto(); return }
+    if (act === 'foto-elegir') { const id = el.dataset.fotoId; elegirFoto('Foto: ' + el.dataset.titulo, f => ponerFoto(id, f)); return }
+    if (act === 'leer-boleta') { elegirFoto('Foto de la boleta del Instituto de la Propiedad', f => leerBoleta(f)); return }
     if (act === 'consultar-ihtt') { consultarIhtt(); return }
     if (act === 'buscar-portal') { el.disabled = true; await pedirBusqueda(el.dataset.placa); return }
     if (act === 'pedir-recup') {
@@ -1183,13 +1312,7 @@
     const el = ev.target.closest('#view-ef-ihtt [data-f], #view-ef-ihtt [data-foto]'); if (!el || !R) return
     if (el.dataset.foto) {
       const file = el.files && el.files[0]; if (!file) return
-      try {
-        const blob = await comprimir(file)
-        if (FOTOS[el.dataset.foto]) URL.revokeObjectURL(FOTOS[el.dataset.foto].url)
-        FOTOS[el.dataset.foto] = { blob, url: URL.createObjectURL(blob) }
-        if (R.fotos_orig) delete R.fotos_orig[el.dataset.foto]   // foto nueva: hay que subirla
-        const y = window.scrollY; renderForm(); window.scrollTo(0, y); guardarBorrador()
-      } catch (e) { toast(e.message || String(e), 'error') }
+      await ponerFoto(el.dataset.foto, file)
       return
     }
     if (el.type === 'checkbox') setPath(el.dataset.f, el.checked)
