@@ -350,12 +350,17 @@
   // Lo que cambia con el bot: contadores, pedidos, pendientes, borradores e historial.
   async function refrescarSecciones () {
     cargarContadores()
-    const [pend, bor, rec] = await Promise.all([
-      sb().from('ef_revisiones').select(COLS).in('estado', ['enviada', 'en_portal', 'error'])
-        .order('prioridad', { ascending: false, nullsFirst: false }).order('created_at', { ascending: true }),
+    // Pendientes en el orden del bot (si falta la columna prioridad, por llegada).
+    const qPend = conPrio => {
+      const q = sb().from('ef_revisiones').select(conPrio ? COLS + ', prioridad' : COLS).in('estado', ['enviada', 'en_portal', 'error'])
+      return (conPrio ? q.order('prioridad', { ascending: false, nullsFirst: false }) : q).order('created_at', { ascending: true })
+    }
+    const [pend0, bor, rec] = await Promise.all([
+      qPend(true),
       sb().from('ef_revisiones').select(COLS).eq('estado', 'borrador').order('updated_at', { ascending: false }),
       sb().from('ef_recuperaciones').select(COLS_REC).in('estado', ['pendiente', 'en_proceso', 'error']).order('created_at', { ascending: true })
     ])
+    const pend = pend0.error && /prioridad/.test(pend0.error.message || '') ? await qPend(false) : pend0
     // Búsquedas de placa: las abiertas y las que fallaron en los últimos 3 días.
     const bq = await sb().from('ef_busquedas').select(COLS_BUSQ)
       .or(`estado.in.(pendiente,en_proceso),and(estado.eq.error,updated_at.gte.${new Date(Date.now() - 3 * 864e5).toISOString()})`)
@@ -444,7 +449,7 @@
     const nada = $('ef-bor-nada'); if (nada) nada.style.display = q && !n ? '' : 'none'
   }
 
-  const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, pdf_comprobante, pdf_constancia, constancia_num, emitida_at, created_at, updated_at, bot_pc, pdf_visto_at, pdf_visto_por_nombre, prioridad'
+  const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, pdf_comprobante, pdf_constancia, constancia_num, emitida_at, created_at, updated_at, bot_pc, pdf_visto_at, pdf_visto_por_nombre'
   let NREC = 0   // para que una búsqueda vieja no pise a una nueva
   async function cargarRecientes () {
     const box = $('ef-recientes'); if (!box) return
