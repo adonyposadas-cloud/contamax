@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v234-puente-ef-boleta'
+const CACHE_NAME = 'contamax-v235-puente-filtros'
 
 self.addEventListener('install', e => {
   self.skipWaiting()
