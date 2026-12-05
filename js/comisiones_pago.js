@@ -409,9 +409,17 @@ function recibo(d, etiqueta) {
   </div>`
 }
 
-// Imprime los recibos (dos por hoja carta) desde un iframe oculto; al terminar
-// llama a despues() (si se dio).
-function imprimirRecibos(lista, etiqueta, despues) {
+// Abre los recibos (dos por hoja carta) en una pestaña nueva y lanza la
+// impresión. La pestaña se abre al dar clic (antes de consultar la base) para
+// que Chrome no la bloquee; aquí solo se llena. Al cerrar la ventana de
+// impresión se llama a despues() una sola vez.
+function abrirVentana() {
+  const win = window.open('', '_blank')
+  if (!win) { window.toast?.('Permití las ventanas emergentes para imprimir los recibos', 'error'); return null }
+  win.document.write('<p style="font:14px Arial;padding:20px">Preparando recibos…</p>')
+  return win
+}
+function imprimirRecibos(lista, etiqueta, despues, win) {
   const pares = []
   for (let i = 0; i < lista.length; i += 2) pares.push([i, i + 1].filter(k => k < lista.length))
   const paginas = pares.map(p => `<div class="pag">${p.map(k => recibo(lista[k], etiqueta)).join('<div class="corte"></div>')}</div>`).join('')
@@ -430,15 +438,18 @@ function imprimirRecibos(lista, etiqueta, despues) {
     .v-firmas { display:grid; grid-template-columns:1fr 1fr; gap:30px; margin-top:30px; text-align:center; }
     .v-firmas div { border-top:1px solid #000; padding-top:3px; }
     .v-copia { font-size:10px; text-align:right; margin-top:6px; }
-  </style></head><body>${paginas}</body></html>`
-  let fr = document.getElementById('com-print-frame')
-  if (fr) fr.remove()
-  fr = document.createElement('iframe')
-  fr.id = 'com-print-frame'
-  fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'
-  document.body.appendChild(fr)
-  fr.contentDocument.open(); fr.contentDocument.write(html); fr.contentDocument.close()
-  setTimeout(() => { fr.contentWindow.focus(); fr.contentWindow.print(); despues?.() }, 300)
+    .barra { padding:10px; text-align:center; font:14px Arial; background:#f3f3f3; margin-bottom:10px; }
+    .barra button { padding:8px 18px; font-size:14px; cursor:pointer; }
+    @media print { .barra { display:none; } }
+  </style></head><body><div class="barra"><button onclick="window.print()">Imprimir</button>
+    <span style="margin-left:10px;color:#555">${lista.length} recibo(s)</span></div>${paginas}</body></html>`
+  win = win || abrirVentana()
+  if (!win) return
+  win.document.open(); win.document.write(html); win.document.close()
+  let listo = false
+  const fin = () => { if (listo) return; listo = true; setTimeout(() => { window.focus(); despues?.() }, 200) }
+  if (despues) win.addEventListener('afterprint', fin)
+  setTimeout(() => { try { win.focus(); win.print() } catch (_) {} }, 400)
 }
 
 // ══════════════════════════════════════════════
@@ -470,6 +481,8 @@ window.comPagoImprimir = async () => {
   const l = conMonto()
   if (!l.length) { window.toast?.('Ningún empleado tiene monto de comisión', 'info'); return }
   if (!borr.desde || !borr.hasta || borr.hasta < borr.desde) { window.toast?.('Revisá las fechas del período', 'error'); return }
+  const win = abrirVentana()
+  if (!win) return
   const ini = parseInt(document.getElementById('com-num')?.value) || 1
   const anio = anioDe(borr.fecha)
   const nums = l.map((_, i) => ini + i)
@@ -481,6 +494,7 @@ window.comPagoImprimir = async () => {
     const sig = await siguienteNumero(anio)
     window.toast?.(`Los números ${usados.map(u => u.numero).join(', ')} ya están en el historial. El siguiente libre es el ${numDe(anio, sig)}.`, 'error')
     const n = document.getElementById('com-num'); if (n) n.value = sig
+    win.close()
     return
   }
   const lista = l.map((e, i) => ({
@@ -505,7 +519,7 @@ window.comPagoImprimir = async () => {
     else { window.toast?.(`${filas.length} recibo(s) guardados en el historial`, 'success'); window.logActividad?.('comisiones_recibos', 'rrhh', `${lista[0].numero} a ${lista[lista.length - 1].numero} · L. ${fmt(lista.reduce((s, d) => s + d.monto, 0))}`) }
     refrescarNumero()
     if (document.getElementById('com-hist')?.style.display !== 'none') cargarHistorial()
-  })
+  }, win)
 }
 
 // ── Historial: un renglón por impresión (lote), con sus recibos al abrirlo ──
@@ -578,7 +592,7 @@ window.comHistReimprimir = (k) => {
   const rs = histData.filter(r => (r.lote || r.id) === k && !r.anulado).sort((a, b) => a.correlativo - b.correlativo)
   if (!rs.length) { window.toast?.('No hay recibos vigentes en ese pago', 'info'); return }
   imprimirRecibos(rs.map(r => ({ numero: r.numero, nombre: r.empleado_nombre, identidad: r.identidad, seccion: r.seccion, periodo: r.periodo,
-    forma: r.forma_pago, fecha: r.fecha_pago, monto: +r.monto, detalle: r.detalle })), 'COPIA')
+    forma: r.forma_pago, fecha: r.fecha_pago, monto: +r.monto, detalle: r.detalle })), 'COPIA', null, abrirVentana())
 }
 window.comHistAnular = async (id) => {
   const r = histData.find(x => x.id === id)
