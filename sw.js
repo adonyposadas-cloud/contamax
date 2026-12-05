@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v236-ef-boleta-vin'
+const CACHE_NAME = 'contamax-v238-comisiones-excel'
 
 self.addEventListener('install', e => {
   self.skipWaiting()

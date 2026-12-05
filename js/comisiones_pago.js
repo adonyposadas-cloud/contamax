@@ -86,6 +86,8 @@ window.loadComisionesPago = async () => {
         <div class="page-sub">Monto por empleado → recibos para firmar y partida del pago (cuenta Bonificaciones y/o Comisiones de su sección)</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input type="file" id="com-xlsx" accept=".xlsx,.xls,.csv" style="display:none" onchange="comPagoExcel(this)">
+        <button class="btn btn-ghost" onclick="document.getElementById('com-xlsx').click()" title="Llena los montos con la columna &quot;Total a pagar&quot; del reporte de comisiones"><svg class=ico aria-hidden=true><use href=#i-chart-bar></use></svg> Cargar Excel</button>
         <button class="btn btn-ghost" onclick="comPagoPartida()"><svg class=ico aria-hidden=true><use href=#i-notebook></use></svg> Armar partida</button>
         <button class="btn btn-gold" onclick="comPagoImprimir()"><svg class=ico aria-hidden=true><use href=#i-printer></use></svg> Imprimir recibos</button>
       </div>
@@ -104,6 +106,7 @@ window.loadComisionesPago = async () => {
       <div class="fld"><label>Buscar empleado</label><input id="com-buscar" placeholder="Nombre o sección…"></div>
       <label style="display:flex;gap:6px;align-items:center;font-size:13px;padding-bottom:8px"><input type="checkbox" id="com-solo"> Solo con monto</label>
     </div>
+    <div id="com-imp" style="display:none"></div>
     <div id="com-per-txt" style="font-size:13px;color:var(--gold);margin-top:8px">Período: ${esc(borr.periodo)}</div>
     <div class="table-wrap" style="margin-top:8px">
       <table>
@@ -143,7 +146,12 @@ function pintar() {
   if (!tb) return
   const q = (document.getElementById('com-buscar')?.value || '').trim().toLowerCase()
   const solo = document.getElementById('com-solo')?.checked
-  const lista = comEmps.filter(e => (!q || `${e.nombre} ${e.seccion}`.toLowerCase().includes(q)) && (!solo || (borr.montos[e.id] || 0) > 0))
+  // Los que tienen monto van primero y abajo el resto, para poder agregar a
+  // cualquiera. "Solo con monto" esconde a los demás, pero si se busca un
+  // nombre aparece aunque no tenga monto (así se le puede poner uno).
+  const tiene = e => (borr.montos[e.id] || 0) > 0
+  const lista = comEmps.filter(e => q ? `${e.nombre} ${e.seccion}`.toLowerCase().includes(q) : (!solo || tiene(e)))
+    .sort((a, b) => tiene(b) - tiene(a))
   tb.innerHTML = lista.length ? lista.map(e => `<tr>
       <td><strong>${esc(e.nombre)}</strong>${e.planilla_confidencial ? ' <span style="color:var(--purple-fg,#a78bfa);font-size:11px">🔒 CONF</span>' : ''}</td>
       <td style="font-size:12px;color:var(--text2)">${esc(e.seccion || '')}</td>
@@ -162,6 +170,167 @@ function pintar() {
     guardarBorrador()
   }))
   totales()
+}
+
+// ══════════════════════════════════════════════
+// ── CARGAR EXCEL del reporte de comisiones
+// ── Toma cada tabla que tenga "Nombre" y "Total a pagar" en la cabecera (en el
+// ── reporte vienen dos: mecánicos y cotizador/jefes de pista). Los nombres son
+// ── apodos ("PINKI", "DAGO"), así que cada fila se empareja con un empleado:
+// ── solo si es claro, o lo elige el usuario. Lo elegido se recuerda en este
+// ── navegador para el próximo mes.
+// ══════════════════════════════════════════════
+const LS_ALIAS = 'contamax_comisiones_alias'
+let comImp = null   // { archivo, filas: [{ nombre, clave, total, emp }] }
+
+const sinAcentos = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+const claveNom = (s) => sinAcentos(s).toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim()
+// Los emparejamientos se guardan en la tabla comisiones_alias (sirven en
+// cualquier PC) y también en este navegador, por si la tabla aún no existe.
+function aliasLocal() { try { return JSON.parse(localStorage.getItem(LS_ALIAS) || '{}') || {} } catch (_) { return {} } }
+async function leerAlias() {
+  const a = aliasLocal()
+  const { data, error } = await getSb().from('comisiones_alias').select('clave, empleado_id')
+  if (!error) (data || []).forEach(r => { a[r.clave] = r.empleado_id || 'x' })
+  return a
+}
+async function guardarAlias(cambios) {
+  const a = { ...aliasLocal(), ...cambios }
+  try { localStorage.setItem(LS_ALIAS, JSON.stringify(a)) } catch (_) {}
+  // Se suben todos (no solo los de hoy): así los que quedaron guardados solo
+  // en este navegador pasan a la tabla la primera vez que exista.
+  const filas = Object.entries(a).map(([clave, v]) => ({ clave, empleado_id: v === 'x' ? null : v, updated_at: new Date().toISOString() }))
+  if (!filas.length) return
+  const { error } = await getSb().from('comisiones_alias').upsert(filas, { onConflict: 'clave' })
+  if (error) window.toast?.('Los nombres se recordarán solo en este navegador (falta la tabla comisiones_alias): ' + error.message, 'info')
+}
+
+function numero(v) {
+  if (typeof v === 'number') return v
+  const s = String(v ?? '').replace(/[^\d.,-]/g, '').replace(/,/g, '')
+  return parseFloat(s) || 0
+}
+// La celda trae la inicial del avatar pegada: "PPINKI" → "PINKI"
+function limpiarNombre(v) {
+  let s = String(v ?? '').replace(/^[^\p{L}]+/u, '').split(/\s{2,}|\n/)[0].trim()
+  if (s.length > 2 && s[0].toUpperCase() === s[1].toUpperCase()) s = s.slice(1)
+  return s
+}
+
+// Empleado al que claramente se refiere el apodo, o null si no es claro.
+function adivinarEmpleado(nombre) {
+  const t = claveNom(nombre).split(' ').filter(x => x.length >= 2)
+  if (!t.length) return null
+  const cands = comEmps.filter(e => {
+    const et = claveNom(e.nombre).split(' ')
+    return t.every(x => et.some(y => y.startsWith(x)))
+  })
+  if (cands.length === 1) return cands[0].id
+  const exactos = cands.filter(e => claveNom(e.nombre).split(' ').includes(t[0]))
+  return exactos.length === 1 ? exactos[0].id : null
+}
+
+function leerFilasExcel(wb) {
+  const filas = []
+  for (const hoja of wb.SheetNames) {
+    const aoa = window.XLSX.utils.sheet_to_json(wb.Sheets[hoja], { header: 1, raw: true, defval: '' })
+    let cNom = -1, cTot = -1
+    for (const row of aoa) {
+      const txt = row.map(c => claveNom(c))
+      const iNom = txt.findIndex(c => c === 'NOMBRE'), iTot = txt.findIndex(c => c.startsWith('TOTAL A PAGAR'))
+      if (iNom >= 0 && iTot >= 0) { cNom = iNom; cTot = iTot; continue }
+      if (cNom < 0) continue
+      if (/^\d+\s/.test(String(row[cNom] ?? '').replace(/^[^\p{L}\d]+/u, ''))) continue   // fila de totales ("13 mecánicos")
+      const nombre = limpiarNombre(row[cNom])
+      if (!nombre) continue
+      filas.push({ nombre, clave: claveNom(nombre), total: r2(numero(row[cTot])) })
+    }
+  }
+  return filas
+}
+
+window.comPagoExcel = async (inp) => {
+  const f = inp.files?.[0]; inp.value = ''
+  if (!f) return
+  if (!window.XLSX) { window.toast?.('No se pudo cargar el lector de Excel', 'error'); return }
+  if (!comEmps.length) { window.toast?.('Todavía no cargan los empleados', 'error'); return }
+  let filas
+  try { filas = leerFilasExcel(window.XLSX.read(await f.arrayBuffer(), { type: 'array' })) }
+  catch (e) { window.toast?.('No se pudo leer el archivo: ' + e.message, 'error'); return }
+  if (!filas.length) { window.toast?.('No encontré columnas "Nombre" y "Total a pagar" en el archivo', 'error'); return }
+  const alias = await leerAlias()
+  filas.forEach(r => {
+    const a = alias[r.clave]
+    if (a === 'x') { r.emp = ''; r.origen = 'guardado' }
+    else if (a && comEmps.some(e => e.id === a)) { r.emp = a; r.origen = 'guardado' }
+    else { r.emp = adivinarEmpleado(r.nombre) || ''; r.origen = r.emp ? 'auto' : '' }
+  })
+  comImp = { archivo: f.name, filas }
+  pintarImport()
+}
+
+function pintarImport() {
+  const box = document.getElementById('com-imp')
+  if (!box) return
+  if (!comImp) { box.style.display = 'none'; box.innerHTML = ''; return }
+  const ops = [...comEmps].sort((a, b) => a.nombre.localeCompare(b.nombre))
+  const usados = {}
+  comImp.filas.forEach(r => { if (r.emp && r.total > 0) usados[r.emp] = (usados[r.emp] || 0) + 1 })
+  const sinElegir = comImp.filas.filter(r => !r.emp && r.total > 0)
+  const totCarga = r2(comImp.filas.filter(r => r.emp).reduce((s, r) => s + r.total, 0))
+  const totExcel = r2(comImp.filas.reduce((s, r) => s + r.total, 0))
+  box.style.display = ''
+  box.innerHTML = `<div class="form-card" style="margin-top:12px;border-color:var(--gold)">
+    <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+      <div><strong>${esc(comImp.archivo)}</strong> · ${comImp.filas.length} fila(s) · Total del Excel L. ${fmt(totExcel)}
+        <div style="font-size:12px;color:var(--text3)">Elige a qué empleado va cada nombre. Lo que elijas se recuerda para el próximo Excel.</div></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <label style="font-size:12px;display:flex;gap:5px;align-items:center"><input type="checkbox" id="com-imp-borrar" checked> Borrar los montos que ya hay</label>
+        <button class="btn btn-ghost" onclick="comImpCancelar()">Cancelar</button>
+        <button class="btn btn-gold" onclick="comImpAplicar()">Llenar comisiones · L. ${fmt(totCarga)}</button>
+      </div>
+    </div>
+    ${sinElegir.length ? `<div style="font-size:12px;color:var(--amber);margin-bottom:6px">${sinElegir.length} nombre(s) con monto sin empleado: no se cargan hasta que elijas uno.</div>` : ''}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Nombre en el Excel</th><th style="text-align:right">Total a pagar</th><th>Empleado</th><th></th></tr></thead>
+      <tbody>${comImp.filas.map((r, i) => `<tr style="${r.total > 0 ? '' : 'opacity:.5'}">
+        <td>${esc(r.nombre)}</td>
+        <td style="text-align:right;font-family:var(--mono)">${fmt(r.total)}</td>
+        <td><select data-imp="${i}" style="min-width:240px;${!r.emp && r.total > 0 ? 'border-color:var(--amber)' : ''}">
+          <option value="">— no cargar —</option>
+          ${ops.map(e => `<option value="${e.id}" ${r.emp === e.id ? 'selected' : ''}>${esc(e.nombre)} · ${esc(e.seccion || '')}</option>`).join('')}
+        </select></td>
+        <td style="font-size:11px;white-space:nowrap">${r.emp && usados[r.emp] > 1 ? '<span style="color:var(--amber)">se suma con otra fila</span>'
+          : r.origen === 'guardado' ? '<span style="color:var(--text3)">recordado</span>'
+          : r.origen === 'auto' ? '<span style="color:var(--green)">por nombre · revisa</span>' : ''}</td>
+      </tr>`).join('')}</tbody>
+    </table></div></div>`
+  box.querySelectorAll('[data-imp]').forEach(s => s.addEventListener('change', () => {
+    const r = comImp.filas[+s.dataset.imp]
+    r.emp = s.value; r.origen = 'elegido'; r.tocado = true
+    pintarImport()
+  }))
+}
+
+window.comImpCancelar = () => { comImp = null; pintarImport() }
+
+window.comImpAplicar = () => {
+  if (!comImp) return
+  const borrar = document.getElementById('com-imp-borrar')?.checked
+  const sum = {}
+  comImp.filas.forEach(r => { if (r.emp && r.total > 0) sum[r.emp] = r2((sum[r.emp] || 0) + r.total) })
+  if (!Object.keys(sum).length) { window.toast?.('Ninguna fila tiene empleado elegido', 'error'); return }
+  if (borrar) borr.montos = {}
+  Object.assign(borr.montos, sum)
+  guardarBorrador()
+  // Recordar los emparejamientos (también "no cargar" si se eligió a propósito)
+  const cambios = {}
+  comImp.filas.forEach(r => { if (r.emp) cambios[r.clave] = r.emp; else if (r.tocado) cambios[r.clave] = 'x' })
+  guardarAlias(cambios)
+  const n = Object.keys(sum).length, t = r2(Object.values(sum).reduce((s, v) => s + v, 0))
+  comImp = null; pintarImport()
+  pintar()
+  window.toast?.(`${n} empleado(s) con comisión · L. ${fmt(t)}`, 'success')
 }
 
 function conMonto() {
