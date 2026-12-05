@@ -184,8 +184,9 @@ function cpRender() {
   }
 
   // ── ZONA 2: Pendientes (manual) ──
-  document.getElementById('cp-tbody-debe').innerHTML = cpPintaLado('debe', debePend)
-  document.getElementById('cp-tbody-haber').innerHTML = cpPintaLado('haber', haberPend)
+  cpPend = { debe: debePend, haber: haberPend }
+  cpPintarPendientes('debe')
+  cpPintarPendientes('haber')
   cpRenderBarraAccion()
 
   // ── ZONA 3: Ya conciliados ──
@@ -219,7 +220,43 @@ function cpRender() {
   }
 }
 
-function cpPintaLado(lado, movs) {
+// ── Filtro y orden de cada lado de PENDIENTES ──
+// El filtro busca en fecha, n° de partida, descripción y monto (con o sin
+// comas). El orden por fecha alterna ↑/↓ al tocar la cabecera; sin tocarla
+// queda el orden en que se cargaron. Solo se repinta la tabla del lado: la
+// caja de texto no se toca y no pierde el foco mientras se escribe.
+let cpPend = { debe: [], haber: [] }
+const cpOrden = { debe: null, haber: null }   // null | 'asc' | 'desc'
+
+function cpPintarPendientes(lado) {
+  const tb = document.getElementById('cp-tbody-' + lado)
+  if (!tb) return
+  const todos = cpPend[lado] || []
+  const q = (document.getElementById('cp-filtro-' + lado)?.value || '').trim().toLowerCase()
+  const palabras = q.split(/\s+/).filter(Boolean)
+  let movs = palabras.length ? todos.filter(m => {
+    const txt = `${m.fecha} #${m.numPartida} ${m.descripcion || ''} ${m.monto.toFixed(2)} ${cpFmt(m.monto)}`.toLowerCase()
+    return palabras.every(p => txt.includes(p))
+  }) : todos.slice()
+  const ord = cpOrden[lado]
+  if (ord) movs.sort((a, b) => (a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0) * (ord === 'asc' ? 1 : -1))
+  tb.innerHTML = cpPintaLado(lado, movs, palabras.length > 0)
+  const ind = document.getElementById('cp-ord-' + lado)
+  if (ind) { ind.innerHTML = ord === 'asc' ? '&#9650;' : ord === 'desc' ? '&#9660;' : '&#8693;'; ind.style.color = ord ? 'var(--gold)' : 'var(--text3)' }
+  const cnt = document.getElementById('cp-cnt-' + lado)
+  if (cnt) {
+    const tot = movs.reduce((s, m) => s + m.monto, 0)
+    cnt.textContent = palabras.length ? `· ${movs.length} de ${todos.length} · L. ${cpFmt(tot)}` : `· ${todos.length} · L. ${cpFmt(tot)}`
+  }
+}
+
+window.cpFiltrar = (lado) => cpPintarPendientes(lado)
+window.cpOrdenar = (lado) => {
+  cpOrden[lado] = cpOrden[lado] === 'asc' ? 'desc' : 'asc'
+  cpPintarPendientes(lado)
+}
+
+function cpPintaLado(lado, movs, filtrado = false) {
   const opuesto = lado === 'debe' ? cpSel.haber : cpSel.debe
   const movOpuesto = opuesto ? (lado === 'debe' ? cpMovs.haber : cpMovs.debe).find(m => String(m.id) === String(opuesto)) : null
   return movs.map(m => {
@@ -232,7 +269,7 @@ function cpPintaLado(lado, movs) {
       <td style="font-size:12px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${(m.descripcion || '').replace(/"/g, '&quot;')}">${m.descripcion || '—'}</td>
       <td style="text-align:right;font-family:var(--mono);font-size:12px;white-space:nowrap">L. ${cpFmt(m.monto)}</td>
     </tr>`
-  }).join('') || `<tr><td colspan="4" style="text-align:center;padding:16px;color:var(--text3)">Sin movimientos pendientes</td></tr>`
+  }).join('') || `<tr><td colspan="4" style="text-align:center;padding:16px;color:var(--text3)">${filtrado ? 'Nada coincide con el filtro' : 'Sin movimientos pendientes'}</td></tr>`
 }
 
 window.cpSeleccionar = (lado, id) => {

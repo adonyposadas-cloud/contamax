@@ -1515,19 +1515,21 @@
             <div id="cp-barra-accion" style="background:var(--bg3);border-radius:8px;padding:12px;margin-bottom:14px"></div>
             <div class="cp-dos-lados">
               <div>
-                <div style="font-size:12px;color:var(--text3);letter-spacing:1px;margin-bottom:6px">CARGOS (DEBE)</div>
+                <div style="font-size:12px;color:var(--text3);letter-spacing:1px;margin-bottom:6px">CARGOS (DEBE) <span id="cp-cnt-debe" style="letter-spacing:0"></span></div>
+                <input type="search" id="cp-filtro-debe" placeholder="Filtrar: nombre, partida, fecha o monto" oninput="cpFiltrar('debe')" autocomplete="off" style="width:100%;margin-bottom:6px">
                 <div style="max-height:460px;overflow-y:auto">
                   <table style="width:100%">
-                    <thead><tr><th>Fecha</th><th>Part.</th><th>Descripci&oacute;n</th><th style="text-align:right">Monto</th></tr></thead>
+                    <thead><tr><th style="cursor:pointer;user-select:none;white-space:nowrap" onclick="cpOrdenar('debe')" title="Ordenar por fecha">Fecha <span id="cp-ord-debe" style="color:var(--text3)">&#8693;</span></th><th>Part.</th><th>Descripci&oacute;n</th><th style="text-align:right">Monto</th></tr></thead>
                     <tbody id="cp-tbody-debe"></tbody>
                   </table>
                 </div>
               </div>
               <div>
-                <div style="font-size:12px;color:var(--text3);letter-spacing:1px;margin-bottom:6px">ABONOS (HABER)</div>
+                <div style="font-size:12px;color:var(--text3);letter-spacing:1px;margin-bottom:6px">ABONOS (HABER) <span id="cp-cnt-haber" style="letter-spacing:0"></span></div>
+                <input type="search" id="cp-filtro-haber" placeholder="Filtrar: nombre, partida, fecha o monto" oninput="cpFiltrar('haber')" autocomplete="off" style="width:100%;margin-bottom:6px">
                 <div style="max-height:460px;overflow-y:auto">
                   <table style="width:100%">
-                    <thead><tr><th>Fecha</th><th>Part.</th><th>Descripci&oacute;n</th><th style="text-align:right">Monto</th></tr></thead>
+                    <thead><tr><th style="cursor:pointer;user-select:none;white-space:nowrap" onclick="cpOrdenar('haber')" title="Ordenar por fecha">Fecha <span id="cp-ord-haber" style="color:var(--text3)">&#8693;</span></th><th>Part.</th><th>Descripci&oacute;n</th><th style="text-align:right">Monto</th></tr></thead>
                     <tbody id="cp-tbody-haber"></tbody>
                   </table>
                 </div>
@@ -4005,7 +4007,7 @@
 <script src="js/foco.js?v=20261127a"></script>
 <script type="module" src="js/app.js?v=20261202a"></script>
 <script type="module" src="js/reportes.js?v=20261204a"></script>
-<script defer src="js/concilia_puente.js?v=20261126a"></script>
+<script defer src="js/concilia_puente.js?v=20261205a"></script>
 <script defer src="js/gastos_huerfanos.js?v=20261127c"></script>
 <script defer src="js/proveedores.js?v=20261127c"></script>
 <script defer src="js/verif_compras.js?v=20261127c"></script>
