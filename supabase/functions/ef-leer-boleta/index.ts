@@ -36,7 +36,7 @@ const INSTRUCCIONES = `Esta foto debería ser la boleta del Instituto de la Prop
 y a veces arrugada. Copiá los datos tal como están impresos, en MAYÚSCULAS:
 
 - placa: casilla "PLACA No." (formato de 3 letras y 4 números, ej. HDV1988; sin espacios ni guiones).
-- propietario_identificacion: casilla "IDENTIFICACIÓN" (solo números).
+- propietario_identificacion: casilla "IDENTIFICACIÓN" (solo números; normalmente son 14 dígitos, ej. 08011941028745: copialos TODOS, uno por uno).
 - propietario_nombre: casilla "PROPIETARIO" (ej. "POSADAS MATUTE, IVAN ARIEL").
 - marca, modelo, tipo, color, motor, chasis, vin: casillas MARCA, MODELO, TIPO, COLOR, MOTOR, CHASIS, VIN.
 - anio: casilla "AÑO" (4 dígitos).

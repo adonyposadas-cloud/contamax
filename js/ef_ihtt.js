@@ -877,12 +877,13 @@
       if (!actual) { R.placa = placa; await buscarHistorial() }
       else if (actual !== placa) avisos.push(`la placa de la boleta es ${placa}`)
     }
-    // Marca y color: con el nombre exacto del IHTT si está en su lista; si no,
-    // como viene, y la pantalla lo marca en rojo con sugerencias para elegir
-    // (no se adivina: "NEGRO BLANCO GRIS" no es "NEGRO ROJO FRANJA BLANCO GRIS").
+    // Marca y color: con el nombre exacto del IHTT si está en su lista (sin
+    // importar barras o guiones: "AZUL/BLANCO/GRIS" = "AZUL BLANCO GRIS"); si
+    // no, como viene, y la pantalla lo marca en rojo con sugerencias (no se
+    // adivina: "NEGRO BLANCO GRIS" no es "NEGRO ROJO FRANJA BLANCO GRIS").
     const delCatalogo = (lista, v) => {
       if (!v) return ''
-      const p = buscarPar(lista, v)
+      const p = buscarPar(lista, v) || lista.find(x => norm(x[1]) === norm(v))
       return p ? p[1] : v
     }
     const chasis = solo(d.chasis, /[^A-Z0-9]/g)
@@ -904,10 +905,16 @@
     }
     const nombres = { 'unidad.marca': 'marca', 'unidad.modelo': 'modelo', 'unidad.anio': 'año', 'unidad.tipo': 'tipo', 'unidad.color': 'color', 'unidad.motor': 'motor', 'unidad.chasis': 'chasis', 'unidad.vin': 'VIN', 'unidad.cilindraje': 'cilindraje', propietario_nombre: 'propietario', propietario_rtn: 'RTN del propietario' }
     let n = 0
+    const cambiados = []
+    const alnum = t => t.replace(/[^A-Z0-9]/g, '')
     for (const [path, v] of Object.entries(valores)) {
       if (!v) continue
       const ahora = String(path.split('.').reduce((o, k) => (o || {})[k], R) || '').trim().toUpperCase()
-      if (!ahora) { setPath(path, v); n++ } else if (ahora.replace(/[^A-Z0-9]/g, '') !== v.replace(/[^A-Z0-9]/g, '')) avisos.push(`${nombres[path]}: la boleta dice ${v}`)
+      if (!ahora) { setPath(path, v); n++ }
+      else if (alnum(ahora) === alnum(v)) { if (ahora !== v) setPath(path, v) }   // mismo dato, escrito como en la lista del IHTT
+      else if (path === 'unidad.vin' && alnum(ahora).length !== 17 && v.length === 17) {
+        setPath(path, v); cambiados.push(`VIN ${ahora} → ${v}`)   // un VIN que no tiene 17 caracteres está mal
+      } else avisos.push(`${nombres[path]}: la boleta dice ${v}`)
     }
     if (!FOTOS[FOTO_BOLETA]) {   // la misma foto sirve de "Boleta de Revisión"
       FOTOS[FOTO_BOLETA] = { blob, url: URL.createObjectURL(blob) }
@@ -915,6 +922,7 @@
     }
     const y = window.scrollY; renderForm(); window.scrollTo(0, y); guardarBorrador()
     toast(n ? `Boleta leída: llené ${n} dato(s). Revisalos contra la boleta.` : 'Boleta leída: no había datos vacíos que llenar.', 'success')
+    if (cambiados.length) toast('Corregí con la boleta: ' + cambiados.join(' · '), 'success')
     if (avisos.length) toast('Distinto a lo que ya estaba (no lo cambié): ' + avisos.join(' · '), 'error')
   }
 
