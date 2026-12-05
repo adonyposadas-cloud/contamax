@@ -237,6 +237,8 @@
         .ef-row{display:flex;justify-content:space-between;align-items:center;gap:10px}
         .ef-badge{font-size:11px;font-weight:800;padding:3px 8px;border-radius:999px;white-space:nowrap}
         .ef-b-enviada{background:var(--blue-soft);color:var(--blue-fg)} .ef-b-en_portal{background:var(--amber-soft);color:var(--amber-fg)}
+        .ef-card.ef-sinver{border:1.5px solid var(--gold);background:var(--gold-soft)}
+        .ef-sinver-aviso{color:var(--gold);font-size:12px;font-weight:800;margin-top:4px}
         .ef-b-emitida{background:var(--green-soft);color:var(--green-fg)} .ef-b-error{background:var(--red-soft);color:var(--red-fg)}
         .ef-b-pendiente,.ef-b-en_proceso{background:var(--blue-soft);color:var(--blue-fg)} .ef-b-lista{background:var(--green-soft);color:var(--green-fg)}
         .ef-ih{margin-top:10px;border-top:1px solid var(--border);padding-top:8px}
@@ -330,9 +332,27 @@
       </div>
       <div id="ef-recientes"><div style="color:var(--text3);padding:10px">Cargando…</div></div>
       <div id="ef-pag"></div>`
+    await refrescarSecciones()
+  }
+
+  // Pone el HTML de una sección solo si cambió, y nunca mientras escribís en ella.
+  // Los <details> abiertos siguen abiertos.
+  function poner (id, html) {
+    const el = $(id); if (!el) return
+    if (el.dataset.h === html) return
+    const a = document.activeElement
+    if (a && el.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return
+    const abiertos = el.querySelectorAll('details[open]').length
+    el.innerHTML = html; el.dataset.h = html
+    if (abiertos) el.querySelectorAll('details').forEach(d => { d.open = true })
+  }
+
+  // Lo que cambia con el bot: contadores, pedidos, pendientes, borradores e historial.
+  async function refrescarSecciones () {
     cargarContadores()
     const [pend, bor, rec] = await Promise.all([
-      sb().from('ef_revisiones').select(COLS).in('estado', ['enviada', 'en_portal', 'error']).order('created_at', { ascending: true }),
+      sb().from('ef_revisiones').select(COLS).in('estado', ['enviada', 'en_portal', 'error'])
+        .order('prioridad', { ascending: false, nullsFirst: false }).order('created_at', { ascending: true }),
       sb().from('ef_revisiones').select(COLS).eq('estado', 'borrador').order('updated_at', { ascending: false }),
       sb().from('ef_recuperaciones').select(COLS_REC).in('estado', ['pendiente', 'en_proceso', 'error']).order('created_at', { ascending: true })
     ])
@@ -342,28 +362,27 @@
       .order('created_at', { ascending: true })
     const busq = bq.error ? [] : (bq.data || [])
     const recs = rec.data || []
-    const rbox = $('ef-recup')
-    if (rbox && (recs.length || busq.length)) {
-      rbox.innerHTML = `<div class="ef-h">Pedidos al bot (${recs.length + busq.length})</div>` + busq.map(tarjetaBusq).join('') + recs.map(tarjetaRecup).join('')
-    }
+    poner('ef-recup', (recs.length || busq.length)
+      ? `<div class="ef-h">Pedidos al bot (${recs.length + busq.length})</div>` + busq.map(tarjetaBusq).join('') + recs.map(tarjetaRecup).join('') : '')
     // Placas que el bot buscó y el portal no tiene: lista de consulta, plegada.
     const sr = await sb().from('ef_busquedas').select(COLS_BUSQ).eq('estado', 'lista').eq('encontradas', 0)
       .order('lista_at', { ascending: false }).limit(50)
-    const sbox = $('ef-sinres')
-    if (sbox && !sr.error && sr.data && sr.data.length) {
-      sbox.innerHTML = `<details class="ef-card" style="margin-top:10px"><summary style="cursor:pointer;font-size:13px;font-weight:700;color:var(--text2)">
+    if (!sr.error) {
+      poner('ef-sinres', !(sr.data && sr.data.length) ? '' : `<details class="ef-card" style="margin-top:10px"><summary style="cursor:pointer;font-size:13px;font-weight:700;color:var(--text2)">
         🔎 Placas buscadas en el portal sin resultado (${sr.data.length})</summary>
         ${sr.data.map(b => `<div class="ef-ih-row"><b style="font-family:var(--mono)">${esc(b.placa)}</b>
-          <small style="color:var(--text3)">buscada ${fechaCorta(b.lista_at)} · pedido por ${esc(b.pedido_por_nombre || '')}</small></div>`).join('')}</details>`
+          <small style="color:var(--text3)">buscada ${fechaCorta(b.lista_at)} · pedido por ${esc(b.pedido_por_nombre || '')}</small></div>`).join('')}</details>`)
     }
-    const pbox = $('ef-pend')
-    if (pbox && pend.data && pend.data.length) {
-      pbox.innerHTML = `<div class="ef-h">Pendientes de correr en el portal (${pend.data.length})</div>` + pend.data.map(tarjeta).join('')
+    if (!pend.error) {
+      // Numera las que el bot va a llenar, en su orden; "Primero" adelanta una.
+      const enCola = (pend.data || []).filter(r => r.estado === 'enviada')
+      enCola.forEach((r, i) => { r._pos = i + 1; r._nCola = enCola.length })
+      poner('ef-pend', pend.data && pend.data.length
+        ? `<div class="ef-h">Pendientes de correr en el portal (${pend.data.length})</div>` + pend.data.map(tarjeta).join('') : '')
     }
-    const bbox = $('ef-borradores')
-    if (bbox && bor.data && bor.data.length) {
+    if (!bor.error) {
       // Con más de 5 borradores sale un buscador (placa o quien la hizo); filtra en la misma pantalla.
-      bbox.innerHTML = `<div class="ef-h">Borradores sin enviar (<span id="ef-bor-n">${bor.data.length}</span>)</div>` +
+      poner('ef-borradores', !(bor.data && bor.data.length) ? '' : `<div class="ef-h">Borradores sin enviar (<span id="ef-bor-n">${bor.data.length}</span>)</div>` +
         (bor.data.length > 5 ? `<input class="ef-in" data-fil="bor" placeholder="🔍 Buscar borrador por placa o quién lo hizo" value="${esc(FILTRO.bor)}" autocomplete="off" style="padding:9px 10px;font-size:14px;margin-bottom:10px">
           <div id="ef-bor-nada" class="ef-card" style="color:var(--text3);display:none">Ningún borrador con esa búsqueda.</div>` : '') +
         bor.data.map(r => `
@@ -377,11 +396,29 @@
             <button class="btn btn-ghost" data-act="borrar-borrador" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" style="padding:6px 10px;color:var(--red-fg)" title="Eliminar borrador">🗑</button>
             <button class="btn btn-gold" data-act="editar" data-id="${esc(r.id)}" style="padding:6px 12px">Continuar</button>
           </div>
-        </div></div>`).join('')
+        </div></div>`).join(''))
     }
     filtrarBorradores()
     await cargarRecientes()
+    // Placa consultada que el bot está buscando: al terminar, se actualiza su resultado.
+    if (CONSULTA.placa && CONSULTA.busq && ['pendiente', 'en_proceso'].includes(CONSULTA.busq.estado)) {
+      const b = await sb().from('ef_busquedas').select('estado').eq('id', CONSULTA.busq.id).maybeSingle()
+      if (!b.error && b.data && b.data.estado !== CONSULTA.busq.estado && $('ef-cons-res')) {
+        const inp = $('ef-cons-placa')
+        if (inp && inp.value.toUpperCase().replace(/[^A-Z0-9]/g, '') === CONSULTA.placa) await consultarIhtt()
+        else CONSULTA.busq.estado = b.data.estado
+      }
+    }
   }
+
+  // Cada 10 s, con la lista a la vista: solo cambian los estados, no lo que escribís.
+  let _refrescando = false
+  setInterval(async () => {
+    if (_refrescando || VISTA !== 'lista' || document.hidden || !$('ef-root') || !YO) return
+    const v = $('view-ef-ihtt'); if (!v || !v.offsetParent || $('ef-modal-foto')) return
+    _refrescando = true
+    try { await refrescarSecciones() } catch (e) { /* sin conexión: se intenta en 10 s */ } finally { _refrescando = false }
+  }, 10000)
 
   async function cargarContadores () {
     const cnt = q => q.then(r => (r.error ? '–' : r.count))
@@ -407,7 +444,7 @@
     const nada = $('ef-bor-nada'); if (nada) nada.style.display = q && !n ? '' : 'none'
   }
 
-  const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, pdf_comprobante, pdf_constancia, constancia_num, emitida_at, created_at, updated_at, bot_pc'
+  const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, pdf_comprobante, pdf_constancia, constancia_num, emitida_at, created_at, updated_at, bot_pc, pdf_visto_at, pdf_visto_por_nombre, prioridad'
   let NREC = 0   // para que una búsqueda vieja no pise a una nueva
   async function cargarRecientes () {
     const box = $('ef-recientes'); if (!box) return
@@ -448,14 +485,14 @@
     const total = count
     const h = $('ef-h-rec'); if (h) h.textContent = hay ? `Resultado del filtro (${total})` : `Historial · emitidas y recuperadas (${total})`
     const pag = $('ef-pag')
-    if (error) { box.innerHTML = `<div class="ef-card">⚠️ ${esc(error.message)}</div>`; if (pag) pag.innerHTML = ''; return }
+    if (error) { poner('ef-recientes', `<div class="ef-card">⚠️ ${esc(error.message)}</div>`); if (pag) pag.innerHTML = ''; return }
     if (!data.length && PAG > 0) { PAG = 0; return cargarRecientes() }   // la página quedó vacía (cambió el filtro)
     if (!data.length) {
-      box.innerHTML = `<div class="ef-card" style="color:var(--text3)">${hay ? 'Ninguna revisión con ese filtro.' : 'Todavía no hay revisiones emitidas.'}</div>`
+      poner('ef-recientes', `<div class="ef-card" style="color:var(--text3)">${hay ? 'Ninguna revisión con ese filtro.' : 'Todavía no hay revisiones emitidas.'}</div>`)
       if (pag) pag.innerHTML = ''
       return
     }
-    box.innerHTML = data.map(r => r._rec ? tarjetaRecup(r) : tarjeta(r)).join('')
+    poner('ef-recientes', data.map(r => r._rec ? tarjetaRecup(r) : tarjeta(r)).join(''))
     const paginas = Math.max(1, Math.ceil(total / POR_PAG))
     if (pag) {
       pag.innerHTML = `<div class="ef-pagbar"><span>Mostrando ${PAG * POR_PAG + 1}–${PAG * POR_PAG + data.length} de ${total}</span>
@@ -589,22 +626,27 @@
   }
 
   function tarjeta (r) {
+    // Emitida y nadie abrió el comprobante todavía: dorada, para que la entreguen.
+    const sinVer = r.estado === 'emitida' && r.pdf_comprobante && !r.pdf_visto_at
     return `
-      <div class="ef-card ef-row"><div>
-        <b class="ef-big" style="font-size:17px">${esc(r.placa)}</b> <small style="color:var(--text3)">${esc(r.resultado)}</small><br>
-        <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · ${fechaCorta(r.created_at)}</small>
+      <div class="ef-card ef-row${sinVer ? ' ef-sinver' : ''}"><div>
+        ${r._pos ? `<span class="ef-badge" style="background:var(--gold-soft);color:var(--gold);margin-right:6px">${r._pos}º</span>` : ''}<b class="ef-big" style="font-size:17px">${esc(r.placa)}</b> <small style="color:var(--text3)">${esc(r.resultado)}</small><br>
+        <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · ${r.emitida_at && ['emitida', 'anulada'].includes(r.estado) ? 'emitida ' + fechaCorta(r.emitida_at) : fechaCorta(r.created_at)}</small>
         ${r.revision_ihtt ? `<div style="font-family:var(--mono);font-size:13px;margin-top:3px">${esc(r.revision_ihtt)}</div>` : ''}
+        ${sinVer ? `<div class="ef-sinver-aviso">● Nadie ha visto el comprobante: abrilo y entregalo</div>` : ''}
+        ${r.estado === 'emitida' && r.pdf_visto_at && r.pdf_visto_por_nombre && r.pdf_visto_por_nombre[0] !== '(' ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">👁 Visto por ${esc(r.pdf_visto_por_nombre)} · ${fechaCorta(r.pdf_visto_at)}</div>` : ''}
         ${r.estado === 'error' && r.error_msg ? `<div class="ef-err">${esc(r.error_msg)}</div>` : ''}
         ${r.reemplaza_ihtt ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">🔁 Corrige a ${esc(r.reemplaza_ihtt)}</div>` : ''}
         ${r.reemplazada_por_ihtt ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">Reemplazada por ${esc(r.reemplazada_por_ihtt)}</div>` : ''}
         ${r.editado_por_nombre ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">✏️ Editada por ${esc(r.editado_por_nombre)}</div>` : ''}
         ${r.pdf_comprobante || r.pdf_constancia ? `<div class="ef-pdf">
-          ${r.pdf_comprobante ? `<button class="btn btn-ghost" data-act="pdf" data-path="${esc(r.pdf_comprobante)}">📄 Comprobante</button>` : ''}
+          ${r.pdf_comprobante ? `<button class="btn ${sinVer ? 'btn-gold' : 'btn-ghost'}" data-act="pdf" data-path="${esc(r.pdf_comprobante)}" ${sinVer ? `data-visto="${esc(r.id)}"` : ''}>📄 Comprobante</button>` : ''}
           ${r.pdf_constancia ? `<button class="btn btn-ghost" data-act="pdf" data-path="${esc(r.pdf_constancia)}">📄 Constancia${r.constancia_num ? ' ' + esc(r.constancia_num) : ''}</button>` : ''}
         </div>` : ''}
       </div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
         <span class="ef-badge ef-b-${esc(r.estado)}">${esc(LBL[r.estado] || r.estado)}</span>
         ${r.estado === 'en_portal' && r.bot_pc ? `<small style="color:var(--text3);font-size:11px">🤖 ${esc(r.bot_pc)}</small>` : ''}
+        ${r._pos > 1 ? `<button class="btn btn-ghost" data-act="primero" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" style="padding:6px 12px" title="El bot la llena antes que las demás">⬆ Primero</button>` : ''}
         ${['enviada', 'error'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="editar" data-id="${esc(r.id)}" style="padding:6px 12px">✏️ Editar</button>` : ''}
         ${['en_portal', 'emitida', 'anulada'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="ver" data-id="${esc(r.id)}" style="padding:6px 12px">👁 Ver</button>` : ''}
         ${r.estado === 'emitida' && esAdmin() ? `<button class="btn btn-ghost" data-act="corregir" data-id="${esc(r.id)}" style="padding:6px 12px">🔁 Corregir</button>` : ''}
@@ -738,6 +780,14 @@
       }).join('')}`
   }
 
+  // En celular el botón no fuerza la cámara: el teléfono pregunta Cámara o
+  // Galería (en iPhone, capture no deja llegar al carrete). En la tablet abre
+  // la cámara directo, como siempre.
+  function esCelular () {
+    const corto = Math.min(screen.width, screen.height)
+    return matchMedia('(pointer: coarse)').matches && corto < 600
+  }
+
   function renderFotos () {
     const f = form()
     return `<div class="ef-h">4 · Fotografías (${f.fotos.length})</div>
@@ -746,7 +796,7 @@
           ${FOTOS[id] ? `<img src="${FOTOS[id].url}" alt="${esc(d)}" data-act="ver-foto" data-foto-id="${id}" data-titulo="${i + 1}. ${esc(d)}" style="cursor:zoom-in">` : '<div class="ph">📷</div>'}
           <span>${i + 1}. ${esc(d)}</span>
           ${R.solo_ver ? '' : `<label class="btn ${FOTOS[id] ? 'btn-ghost' : 'btn-gold'}" style="cursor:pointer">${FOTOS[id] ? 'Cambiar' : 'Tomar'}
-            <input type="file" accept="image/*" capture="environment" data-foto="${id}" style="display:none"></label>`}
+            <input type="file" accept="image/*" ${esCelular() ? '' : 'capture="environment"'} data-foto="${id}" style="display:none"></label>`}
         </div>`).join('')}</div>`
   }
 
@@ -992,6 +1042,10 @@
       if (w) w.document.write('<p style="font-family:sans-serif;padding:20px">Abriendo PDF…</p>')
       const { data, error } = await sb().storage.from(BUCKET_PDF).createSignedUrl(el.dataset.path, 600)
       if (error || !data) { if (w) w.close(); toast('No se pudo abrir el PDF: ' + (error ? error.message : ''), 'error'); return }
+      if (el.dataset.visto) {   // primera vez que alguien lo abre: deja de estar dorada
+        sb().rpc('ef_marcar_pdf_visto', { p_id: el.dataset.visto })
+          .then(r => { if (!r.error && VISTA === 'lista') refrescarSecciones() }, () => {})
+      }
       if (w) w.location.href = data.signedUrl
       else location.href = data.signedUrl
       return
@@ -1008,6 +1062,12 @@
       if (R && R.placa && !confirm(`Tenés sin terminar la revisión de ${R.placa}. Si empezás otra, esa se pierde (guardala antes como borrador). ¿Seguir?`)) return
       R = nuevaRevision(); FOTOS = {}; VISTA = 'form'; renderForm(); return }
     if (act === 'reintentar') { procesarCola(); return }
+    if (act === 'primero') {
+      const { error } = await sb().rpc('ef_poner_primero', { p_id: el.dataset.id })
+      if (error) { toast('No se pudo: ' + error.message, 'error'); return }
+      toast(`${el.dataset.placa} va primero: el bot la llena antes que las demás.`, 'success')
+      await refrescarSecciones(); return
+    }
     if (act === 'editar') {
       if (R && R.placa && R.id !== el.dataset.id &&
           !confirm(`Tenés sin terminar la revisión de ${R.placa}. Si abrís otra, esa se pierde. ¿Seguir?`)) return

@@ -520,3 +520,43 @@ alter table public.ef_revisiones     add column if not exists bot_pc text;
 alter table public.ef_recuperaciones add column if not exists bot_pc text;
 alter table public.ef_busquedas      add column if not exists bot_pc text;
 commit;
+
+-- 13) COMPROBANTE SIN VER. Una revisión recién emitida sale en dorado en
+--     CONTAMAX hasta que alguien abre su comprobante: así se sabe que nadie la
+--     ha entregado. Se anota quién lo vio primero y cuándo.
+--     Las emitidas que ya existían quedan como vistas (ya se entregaron).
+begin;
+alter table public.ef_revisiones add column if not exists pdf_visto_at timestamptz;
+alter table public.ef_revisiones add column if not exists pdf_visto_por_nombre text;
+update public.ef_revisiones set pdf_visto_at = coalesce(emitida_at, now()), pdf_visto_por_nombre = '(antes del aviso)'
+ where estado in ('emitida', 'anulada') and pdf_visto_at is null;
+
+create or replace function public.ef_marcar_pdf_visto(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_nombre text;
+begin
+  if not ef_puede() then raise exception 'Sin permiso para estados físicos'; end if;
+  select nombre into v_nombre from usuarios where auth_user_id = auth.uid();
+  update ef_revisiones set pdf_visto_at = now(), pdf_visto_por_nombre = v_nombre
+   where id = p_id and pdf_visto_at is null and pdf_comprobante is not null;
+end $$;
+revoke all on function public.ef_marcar_pdf_visto(uuid) from public, anon;
+grant execute on function public.ef_marcar_pdf_visto(uuid) to authenticated;
+commit;
+
+-- 14) ORDEN DE LA COLA. "⬆ Primero" en CONTAMAX adelanta una revisión: el bot
+--     toma primero las de prioridad (la última que tocaron va de primera) y
+--     después por orden de llegada. El bot vuelve a leer el orden entre una y otra.
+begin;
+alter table public.ef_revisiones add column if not exists prioridad timestamptz;
+
+create or replace function public.ef_poner_primero(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not ef_puede() then raise exception 'Sin permiso para estados físicos'; end if;
+  update ef_revisiones set prioridad = now() where id = p_id and estado = 'enviada';
+  if not found then raise exception 'Ya no está en la cola (la tomó el bot o cambió de estado)'; end if;
+end $$;
+revoke all on function public.ef_poner_primero(uuid) from public, anon;
+grant execute on function public.ef_poner_primero(uuid) to authenticated;
+commit;
