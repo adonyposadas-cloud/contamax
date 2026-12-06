@@ -8914,6 +8914,10 @@ function parseComprasSheet(wb, sheetName) {
     const descuento = parseFloat(row[12]) || 0
     const isv = parseFloat(row[13]) || 0
     const total = parseFloat(row[14]) || 0
+    // Desde dic-2026 el reporte trae también las compras ANULADAS, con el texto
+    // "ANULADA dd-mm-aaaa: motivo" en Observaciones/Motivo (columnas después del Total).
+    const txtAnul = row.slice(15).map(c => String(c ?? '').trim()).find(t => /\bANULADA\b/i.test(t)) || ''
+    const fAnul = txtAnul.match(/ANULADA\s+(\d{2})-(\d{2})-(\d{4})/i)
 
     // Saltar fila de totales al final
     if (proveedor === '' && noFactura === '' && noConsecutivo === '') { i++; continue }
@@ -8967,6 +8971,9 @@ function parseComprasSheet(wb, sheetName) {
       // Matching de proveedor
       cuenta_proveedor: matchProveedor(proveedor),
       duplicada: false,
+      anulada: !!txtAnul,
+      motivo_anulacion: txtAnul ? txtAnul.replace(/^ANULADA\s+\d{2}-\d{2}-\d{4}\s*:?\s*/i, '').trim() || txtAnul : '',
+      fecha_anulacion: fAnul ? `${fAnul[3]}-${fAnul[2]}-${fAnul[1]}` : null,
     })
 
     i = j
@@ -9085,6 +9092,136 @@ function claveFacturaImport(f) {
   return f?.no_consecutivo ? `SF-${f.no_consecutivo}` : null
 }
 
+// ── Compras ANULADAS del reporte ──
+// Crédito: tienen que quedar en el auxiliar del proveedor. Se hace la partida de
+// la compra (si no entró antes) y la partida de DEVOLUCIÓN que la revierte, con
+// fecha de la anulación. Así el proveedor muestra el cargo y el abono, y suma cero.
+// Contado: no llevan partida al importar; si ya están como pendientes, se avisa.
+//
+// Se buscan por número + MONTO, no solo por número: Alpha puede anular una compra y
+// volverla a ingresar con el MISMO número de factura (ALLAS 009-002-01-00013321:
+// la 7967 de L 2,035.04 anulada "eran 2" y la 7968 de L 4,070.08). Con solo el
+// número, la devolución caería sobre la partida de la compra buena.
+//   f.anul_original = partida viva de la compra (si ya entró)
+//   f.anul_devuelta = ya tiene partida de devolución -> no se hace nada (duplicada)
+const _icR2 = v => Math.round((+v || 0) * 100) / 100
+async function _icRevisarAnuladas(credito, contado) {
+  const anCred = credito.filter(f => f.anulada)
+  const anCont = contado.filter(f => f.anulada)
+  if (anCred.length) {
+    // Todas las compras del archivo (vivas y anuladas) que comparten número con una
+    // anulada se reparten contra lo que ya hay en el sistema con ese número.
+    const claves = [...new Set(anCred.map(claveFacturaImport).filter(Boolean))]
+    const docs = claves.flatMap(k => [k, `ANUL-${k}`, `DEV-${k}`])
+    const partidas = []
+    for (let i = 0; i < docs.length; i += 150) {
+      const { data, error } = await sb.from('partidas_contables')
+        .select('id, numero_partida, numero_documento, descripcion, total, estado, fecha_partida')
+        .in('numero_documento', docs.slice(i, i + 150)).neq('estado', 'anulada')
+      if (error) throw new Error(`No se pudo revisar las compras anuladas: ${error.message}`)
+      partidas.push(...(data || []))
+    }
+    const { data: fcs, error: eFc } = await sb.from('facturas_compras').select('id, numero_factura, total, observaciones').in('numero_factura', claves)
+    if (eFc) throw new Error(`No se pudo revisar las compras anuladas: ${eFc.message}`)
+
+    const prods = f => f.productos.map(p => p.nombre).filter(Boolean).join(', ')
+    const descPartida = f => `${f.proveedor} · ${prods(f) || 'Sin detalle'} [IMP-COMPRA]`
+    const obsFactura = f => `[IMP-COMPRA] ${f.proveedor} · ${prods(f).substring(0, 200)}`
+    const igual = (x, f) => Math.abs(_icR2(x.total) - _icR2(f.total)) < 0.01
+
+    for (const k of claves) {
+      const delArchivo = credito.filter(f => claveFacturaImport(f) === k)
+      const libres = partidas.filter(p => p.numero_documento === k || p.numero_documento === `ANUL-${k}`)
+      const devs = partidas.filter(p => p.numero_documento === `DEV-${k}`)
+      const fcLibres = (fcs || []).filter(x => x.numero_factura === k)
+      const tomar = (lista, x) => lista.splice(lista.indexOf(x), 1)
+      const pend = new Set(delArchivo)
+      const resolver = (f, p) => {
+        pend.delete(f)
+        if (f.anulada) {
+          f.anul_original = p
+          // su registro en Facturas pendientes tampoco puede tapar a la viva
+          const fc = fcLibres.find(x => igual(x, f) && x.observaciones === obsFactura(f))
+          if (fc) tomar(fcLibres, fc)
+        } else f.duplicada = true
+      }
+      // 0) anuladas que ya tienen su devolución: nada que hacer
+      for (const f of delArchivo.filter(f => f.anulada)) {
+        const d = devs.find(p => igual(p, f))
+        if (d) { tomar(devs, d); pend.delete(f); f.duplicada = true; f.anul_devuelta = d }
+      }
+      // 1) misma descripción (proveedor + productos) y mismo monto: es esa compra
+      for (const f of [...pend]) {
+        const p = libres.find(p => igual(p, f) && p.descripcion === descPartida(f))
+        if (p) { tomar(libres, p); resolver(f, p) }
+      }
+      // 2) compras vivas: por monto. Ante la duda, la partida se le queda a la viva:
+      //    así nunca se contabiliza dos veces; a la anulada le toca compra + devolución,
+      //    que suman cero.
+      for (const f of [...pend].filter(f => !f.anulada)) {
+        const p = libres.find(p => igual(p, f) && p.numero_documento === k)
+        if (p) { tomar(libres, p); resolver(f, p); continue }
+        const fc = fcLibres.find(x => igual(x, f) && x.observaciones === obsFactura(f)) || fcLibres.find(x => igual(x, f))
+        if (fc) { tomar(fcLibres, fc); resolver(f, null) }
+      }
+      // 3) anuladas: por monto con lo que sobró
+      for (const f of [...pend].filter(f => f.anulada)) {
+        const p = libres.find(p => igual(p, f))
+        if (p) { tomar(libres, p); resolver(f, p) }
+      }
+      // Lo que quedó en pend no está en el sistema: la viva entra normal y la
+      // anulada entra con su compra y su devolución.
+      for (const f of pend) if (!f.anulada) f.duplicada = false
+    }
+  }
+  if (anCont.length) {
+    const claves = [...new Set(anCont.map(claveFacturaImport).filter(Boolean))]
+    const { data, error } = await sb.from('facturas_compras').select('id, numero_factura, total, estado').in('numero_factura', claves)
+    if (error) throw new Error(`No se pudo revisar las compras anuladas de contado: ${error.message}`)
+    for (const f of anCont) {
+      const k = claveFacturaImport(f)
+      const fc = (data || []).find(x => x.numero_factura === k && Math.abs(_icR2(x.total) - _icR2(f.total)) < 0.01)
+      f.duplicada = true          // de contado nunca se registra una anulada
+      f.anul_contado = fc || null // si ya estaba registrada, se avisa
+    }
+  }
+}
+
+// Partida de devolución: el espejo exacto de las líneas de la compra (mismas
+// cuentas, centros, documento y fiscal), con debe y haber invertidos.
+async function _icPartidaDevolucion(f, orig, lineasOrig, centroCostoId) {
+  const k = claveFacturaImport(f)
+  const partes = f.fecha.split('-')
+  const fechaCompra = `${partes[2]}-${partes[1]}-${partes[0]}`
+  const fecha = f.fecha_anulacion && f.fecha_anulacion >= fechaCompra ? f.fecha_anulacion : fechaCompra
+  const num = await window.siguienteNumeroPartida()
+  const { data: p, error } = await sb.from('partidas_contables').insert({
+    centro_costo_id: centroCostoId,
+    generada_por: currentProfile.id,
+    tipo_origen: 'compra_alpha',
+    descripcion: `DEVOLUCIÓN compra anulada ${f.no_factura || k} · ${f.proveedor} (partida #${orig.numero_partida}) · ${f.motivo_anulacion || 'anulada en Alpha'} [IMP-COMPRA]`.slice(0, 500),
+    fecha_partida: fecha,
+    numero_partida: num,
+    numero_documento: `DEV-${k}`,
+    estado: 'aprobada',
+    total: _icR2(f.total),
+  }).select().single()
+  if (error) throw new Error(error.message)
+  const lineas = lineasOrig.map(l => ({
+    partida_id: p.id,
+    cuenta_id: l.cuenta_id, cuenta_codigo: l.cuenta_codigo, cuenta_nombre: l.cuenta_nombre,
+    tipo: l.tipo === 'debito' ? 'credito' : 'debito',
+    monto: _icR2(l.monto),
+    centro_costo_id: l.centro_costo_id,
+    descripcion: `DEVOLUCIÓN ${f.motivo_anulacion || ''} · ${l.descripcion || ''}`.slice(0, 250),
+    numero_documento: l.numero_documento,
+    aplica_fiscal: l.aplica_fiscal,
+  }))
+  const { error: errL } = await sb.from('lineas_partida').insert(lineas)
+  if (errL) { await sb.from('partidas_contables').delete().eq('id', p.id); throw new Error(errL.message) }
+  return p
+}
+
 window.procesarImportCompras = async () => {
   if (!icFile) { toast('Selecciona un archivo XLS', 'error'); return }
   const btn = document.getElementById('btn-procesar-compras')
@@ -9169,14 +9306,19 @@ window.procesarImportCompras = async () => {
     // nueva y se contabilizaba dos veces (24/11/2026: 7 facturas, #8152–#8159).
     // Por eso también se busca en facturas_compras, donde cada importación deja la
     // factura con su número ORIGINAL y ese número no se toca al recibirla.
-    const clavesCred = credito.map(claveFacturaImport)
+    const credVivas = credito.filter(f => !f.anulada)
+    const clavesCred = credVivas.map(claveFacturaImport)
     const yaEnPartidas = await yaExisten('partidas_contables', 'numero_documento', clavesCred)
     const yaEnFactCred = await yaExisten('facturas_compras', 'numero_factura', clavesCred)
-    credito.forEach(f => { const k = claveFacturaImport(f); if (k && (yaEnPartidas.has(k) || yaEnFactCred.has(k))) f.duplicada = true })
+    credVivas.forEach(f => { const k = claveFacturaImport(f); if (k && (yaEnPartidas.has(k) || yaEnFactCred.has(k))) f.duplicada = true })
 
     // Contado: la compra queda como factura pendiente, el rastro está ahí.
-    const yaEnFacturas = await yaExisten('facturas_compras', 'numero_factura', contado.map(claveFacturaImport))
-    contado.forEach(f => { const k = claveFacturaImport(f); if (k && yaEnFacturas.has(k)) f.duplicada = true })
+    const contVivas = contado.filter(f => !f.anulada)
+    const yaEnFacturas = await yaExisten('facturas_compras', 'numero_factura', contVivas.map(claveFacturaImport))
+    contVivas.forEach(f => { const k = claveFacturaImport(f); if (k && yaEnFacturas.has(k)) f.duplicada = true })
+
+    // Anuladas: se buscan aparte y por número + monto (ver _icRevisarAnuladas).
+    await _icRevisarAnuladas(credito, contado)
 
     icData = { credito, contado }
     renderImportComprasResults()
@@ -9214,7 +9356,15 @@ function renderImportComprasResults() {
   if (dupsCredito.length || dupsContado.length) {
     alertas.push({ tipo: 'info', msg: `${dupsCredito.length + dupsContado.length} factura(s) ya registrada(s) en el sistema — se omitirán.` })
   }
-  const sinFactura = [...d.credito, ...d.contado].filter(f => f.no_factura === 'S/F' || !f.no_factura)
+  const anCredNuevas = d.credito.filter(f => f.anulada && !f.duplicada)
+  if (anCredNuevas.length) {
+    alertas.push({ tipo: 'warn', msg: `${anCredNuevas.length} compra(s) de crédito ANULADA(S) en Alpha: se hace la partida de devolución para que el auxiliar del proveedor quede en cero${anCredNuevas.some(f => !f.anul_original) ? ' (las que no habían entrado, entran con su compra y su devolución)' : ''}: ${anCredNuevas.map(f => `${f.no_consecutivo} ${f.proveedor} L ${f.total.toLocaleString('es-HN', { minimumFractionDigits: 2 })}`).join(' · ')}.` })
+  }
+  const anContReg = d.contado.filter(f => f.anulada && f.anul_contado)
+  if (anContReg.length) {
+    alertas.push({ tipo: 'warn', msg: `${anContReg.length} compra(s) de CONTADO anulada(s) en Alpha que ya estaban registradas en Facturas pendientes (${anContReg.map(f => `${claveFacturaImport(f)} · ${f.anul_contado.estado}`).join(', ')}). Si siguen pendientes, eliminarlas ahí; si ya se pagaron, el proveedor debe devolver el dinero.` })
+  }
+  const sinFactura = [...d.credito, ...d.contado].filter(f => !f.anulada && (f.no_factura === 'S/F' || !f.no_factura))
   if (sinFactura.length) {
     alertas.push({ tipo: 'warn', msg: `${sinFactura.length} factura(s) sin número de factura (S/F).` })
   }
@@ -9283,7 +9433,7 @@ function renderCreditoTable() {
     return `<tr style="${isDup ? 'opacity:0.4;text-decoration:line-through' : ''}">
       <td style="font-size:12px">${f.fecha}</td>
       <td style="font-family:var(--mono);font-size:12px">${f.no_factura}</td>
-      <td style="font-size:12px">${f.proveedor}</td>
+      <td style="font-size:12px">${f.proveedor}${f.anulada ? ` <span class="badge badge-red" style="font-size:10px" title="${escAttr(f.motivo_anulacion)}">ANULADA${f.anul_devuelta ? ' · devolución #' + f.anul_devuelta.numero_partida : f.anul_original ? ' · devolución de #' + f.anul_original.numero_partida : ' · compra + devolución'}</span>` : ''}</td>
       <td style="text-align:right;font-family:var(--mono);font-size:12px">${fmt(f.subtotal)}</td>
       <td style="text-align:right;font-family:var(--mono);font-size:12px">${fmt(f.isv)}</td>
       <td style="text-align:right;font-family:var(--mono);font-size:12px;font-weight:500">${fmt(f.total)}</td>
@@ -9316,7 +9466,7 @@ function renderContadoTable() {
     return `<tr style="${isDup ? 'opacity:0.4;text-decoration:line-through' : ''}">
       <td style="font-size:12px">${f.fecha}</td>
       <td style="font-family:var(--mono);font-size:12px">${f.no_factura}</td>
-      <td style="font-size:12px">${f.proveedor}</td>
+      <td style="font-size:12px">${f.proveedor}${f.anulada ? ` <span class="badge badge-red" style="font-size:10px" title="${escAttr(f.motivo_anulacion)}">ANULADA · no se registra</span>` : ''}</td>
       <td style="text-align:right;font-family:var(--mono);font-size:12px">${fmt(f.subtotal)}</td>
       <td style="text-align:right;font-family:var(--mono);font-size:12px">${fmt(f.isv)}</td>
       <td style="text-align:right;font-family:var(--mono);font-size:12px;font-weight:500">${fmt(f.total)}</td>
@@ -9359,6 +9509,15 @@ function renderComprasPreview() {
   document.getElementById('ic-preview-partidas').innerHTML = `
     <div style="font-size:12px;color:var(--text3);margin-bottom:10px;text-transform:uppercase;letter-spacing:1px;font-weight:500">Resumen de partidas a generar (crédito)</div>
     <div style="font-size:12px;color:var(--text3);margin-bottom:12px">Cada factura de crédito genera una partida: Deb Inventario + Deb IVA / Cred Proveedor</div>
+    ${(() => {
+      const an = credValid.filter(f => f.anulada)
+      if (!an.length) return ''
+      const fila = f => `<div>· <b>${f.no_consecutivo}</b> ${f.proveedor} · L ${fmt(f.total)} → ${f.anul_original
+        ? `solo la <b>devolución</b> de la partida #${f.anul_original.numero_partida}`
+        : 'la <b>compra</b> y su <b>devolución</b> (no había entrado)'} <span style="color:var(--text3)">· ${f.motivo_anulacion}</span></div>`
+      return `<div style="padding:10px 14px;border-radius:var(--radius);margin-bottom:12px;font-size:12px;line-height:1.7;background:rgba(239,68,68,0.08);border-left:3px solid var(--red)">
+        <div style="font-weight:600;color:var(--red);margin-bottom:4px">Incluye ${an.length} ANULADA(S) en Alpha: en el auxiliar del proveedor quedan en cero</div>${an.map(fila).join('')}</div>`
+    })()}
     <div class="table-wrap" style="max-height:300px;overflow-y:auto">
       <table>
         <thead><tr>
@@ -9405,7 +9564,8 @@ window.importCotizadorDesdeCompras = async (data, centroCostoId) => {
   // historial del cotizador. cotizador_compras tiene su propio dedup por
   // (codigo_norm,nombre_norm,proveedor,fecha_compra,costo_unitario), así que
   // reprocesar facturas ya contabilizadas no duplica nada y sí completa el histórico.
-  const facturas = [...(data.credito || []), ...(data.contado || [])]
+  // Las ANULADAS no: esa compra no se quedó (costo que no existe).
+  const facturas = [...(data.credito || []), ...(data.contado || [])].filter(f => !f.anulada)
   const rows = []
   for (const f of facturas) {
     // fecha dd-mm-yyyy -> yyyy-mm-dd
@@ -9584,9 +9744,25 @@ window.guardarImportCompras = async () => {
   const credValid = icData.credito.filter(f => !f.duplicada)
   let creadas = 0
   let errores = 0
+  let devoluciones = 0
   const log = []
 
-  for (const factura of credValid) {
+  // Anuladas cuya compra ya estaba contabilizada: solo falta la devolución.
+  for (const factura of credValid.filter(f => f.anulada && f.anul_original)) {
+    try {
+      const { data: lins, error } = await sb.from('lineas_partida').select('*').eq('partida_id', factura.anul_original.id).order('id')
+      if (error) throw new Error(error.message)
+      if (!lins?.length) throw new Error(`la partida #${factura.anul_original.numero_partida} no tiene líneas`)
+      const dev = await _icPartidaDevolucion(factura, factura.anul_original, lins, centroCostoId)
+      devoluciones++
+      log.push(`<span style="color:var(--amber)">↩</span> DEVOLUCIÓN #${dev.numero_partida} · <span class="mono" style="color:var(--gold)">${factura.no_factura}</span> · ${factura.proveedor} · L. ${factura.total.toLocaleString('es-HN', {minimumFractionDigits:2})} (revierte #${factura.anul_original.numero_partida})`)
+    } catch (e) {
+      errores++
+      log.push(`<span style="color:var(--red)">✕</span> Devolución ${factura.no_factura} · ${factura.proveedor}: ${e.message}`)
+    }
+  }
+
+  for (const factura of credValid.filter(f => !(f.anulada && f.anul_original))) {
     const match = factura.cuenta_proveedor || fallback
     const ctaInventario = getCuenta(COMPRAS_CUENTAS.inventario.codigo)
     const ctaIva = getCuenta(COMPRAS_CUENTAS.iva_compras.codigo)
@@ -9615,7 +9791,9 @@ window.guardarImportCompras = async () => {
       // Guardar la misma llave con la que después se busca si ya entró. Antes
       // iba null cuando la compra venía sin factura, y una partida sin
       // documento no la encuentra nadie: esa compra se reimportaba siempre.
-      numero_documento: claveFacturaImport(factura),
+      // Una compra anulada va con ANUL- para no tapar a la que Alpha vuelva a
+      // ingresar con el mismo número de factura.
+      numero_documento: factura.anulada ? `ANUL-${claveFacturaImport(factura)}` : claveFacturaImport(factura),
       estado: 'aprobada',
       total: Math.round(factura.total * 100) / 100,
     }).select().single()
@@ -9688,6 +9866,20 @@ window.guardarImportCompras = async () => {
 
     creadas++
     log.push(`<span style="color:var(--green)">✓</span> <span class="mono" style="color:var(--gold)">${factura.no_factura}</span> · ${factura.proveedor} · L. ${factura.total.toLocaleString('es-HN', {minimumFractionDigits:2})} → <span class="mono">${match.codigo}</span>`)
+
+    // Anulada que no había entrado: la compra (arriba) y su devolución. No va al
+    // libro de compras ni a Facturas pendientes: no hay documento que esperar.
+    if (factura.anulada) {
+      try {
+        const dev = await _icPartidaDevolucion(factura, partida, lineas, centroCostoId)
+        devoluciones++
+        log.push(`<span style="color:var(--amber)">↩</span> DEVOLUCIÓN #${dev.numero_partida} · ${factura.no_factura} · ${factura.motivo_anulacion || 'anulada'}`)
+      } catch (e) {
+        errores++
+        log.push(`<span style="color:var(--red)">✕</span> Devolución ${factura.no_factura}: ${e.message} — la compra #${partida.numero_partida} quedó sin revertir`)
+      }
+      continue
+    }
 
     // Insertar en libro_compras (solo facturas con número = fiscales)
     if (esFiscal) {
@@ -9791,6 +9983,7 @@ window.guardarImportCompras = async () => {
   document.getElementById('ic-log').innerHTML = `
     <div style="margin-bottom:16px;padding:14px;border-radius:var(--radius);background:var(--bg3)">
       <div style="font-size:16px;font-weight:500;margin-bottom:8px">${creadas} partida(s) de crédito creadas correctamente</div>
+      ${devoluciones ? `<div style="color:var(--amber)">${devoluciones} partida(s) de devolución por compras anuladas en Alpha</div>` : ''}
       ${errores ? `<div style="color:var(--red)">${errores} error(es) en partidas</div>` : ''}
       <div style="color:var(--amber);margin-top:6px">${contCreadas} factura(s) de contado registradas como pendientes</div>
       ${contErrores ? `<div style="color:var(--red)">${contErrores} error(es) en contado</div>` : ''}
@@ -9801,7 +9994,7 @@ window.guardarImportCompras = async () => {
 
   btn.disabled = false
   btn.textContent = 'Guardar partidas de crédito →'
-  toast(`${creadas} partidas crédito + ${contCreadas} facturas contado registradas`, 'ok')
+  toast(`${creadas} partidas crédito${devoluciones ? ` + ${devoluciones} devoluciones` : ''} + ${contCreadas} facturas contado registradas`, 'ok')
   logActividad('import_ventas_alpha', 'importaciones', `${creadas} partidas crédito + ${contCreadas} contado`, null)
 }
 
