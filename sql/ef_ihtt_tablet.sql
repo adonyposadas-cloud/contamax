@@ -560,3 +560,47 @@ end $$;
 revoke all on function public.ef_poner_primero(uuid) from public, anon;
 grant execute on function public.ef_poner_primero(uuid) to authenticated;
 commit;
+
+-- 15) CONSTANCIA APARTE. A una revisión ya emitida que salió sin constancia de
+--     repotenciación se le pide desde CONTAMAX ("📄 Pedir constancia"). El bot
+--     llena Constancias → Nueva Constancia con los datos de la revisión, se
+--     detiene antes de Guardar y, al guardarse, sube la constancia a la misma ficha.
+--     constancia_pedida: 'pedida' → 'en_portal' (el bot la llena) → null (lista)
+--     o 'error' (con constancia_error). Ya no hace falta corregir la revisión.
+begin;
+alter table public.ef_revisiones add column if not exists constancia_pedida text
+  check (constancia_pedida in ('pedida', 'en_portal', 'error'));
+alter table public.ef_revisiones add column if not exists constancia_pedida_at timestamptz;
+alter table public.ef_revisiones add column if not exists constancia_pedida_por_nombre text;
+alter table public.ef_revisiones add column if not exists constancia_error text;
+create index if not exists ef_rev_const_pedida_idx on public.ef_revisiones (constancia_pedida_at)
+  where constancia_pedida is not null;
+
+create or replace function public.ef_pedir_constancia(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_nombre text;
+begin
+  if not ef_puede() then raise exception 'Sin permiso para estados físicos'; end if;
+  select nombre into v_nombre from usuarios where auth_user_id = auth.uid();
+  update ef_revisiones
+     set constancia_pedida = 'pedida', constancia_pedida_at = now(),
+         constancia_pedida_por_nombre = v_nombre, constancia_error = null
+   where id = p_id and estado = 'emitida' and pdf_constancia is null
+     and coalesce(constancia, false) = false
+     and (constancia_pedida is null or constancia_pedida = 'error');
+  if not found then raise exception 'Esta revisión ya tiene constancia o ya está pedida'; end if;
+end $$;
+revoke all on function public.ef_pedir_constancia(uuid) from public, anon;
+grant execute on function public.ef_pedir_constancia(uuid) to authenticated;
+
+create or replace function public.ef_cancelar_constancia(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not ef_puede() then raise exception 'Sin permiso para estados físicos'; end if;
+  update ef_revisiones set constancia_pedida = null, constancia_error = null
+   where id = p_id and constancia_pedida in ('pedida', 'error');
+  if not found then raise exception 'El bot ya la está llenando en el portal'; end if;
+end $$;
+revoke all on function public.ef_cancelar_constancia(uuid) from public, anon;
+grant execute on function public.ef_cancelar_constancia(uuid) to authenticated;
+commit;

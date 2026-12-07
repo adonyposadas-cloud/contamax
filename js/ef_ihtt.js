@@ -355,11 +355,15 @@
       const q = sb().from('ef_revisiones').select(conPrio ? COLS + ', prioridad' : COLS).in('estado', ['enviada', 'en_portal', 'error'])
       return (conPrio ? q.order('prioridad', { ascending: false, nullsFirst: false }) : q).order('created_at', { ascending: true })
     }
-    const [pend0, bor, rec] = await Promise.all([
+    const [pend0, bor, rec, cp] = await Promise.all([
       qPend(true),
       sb().from('ef_revisiones').select(COLS).eq('estado', 'borrador').order('updated_at', { ascending: false }),
-      sb().from('ef_recuperaciones').select(COLS_REC).in('estado', ['pendiente', 'en_proceso', 'error']).order('created_at', { ascending: true })
+      sb().from('ef_recuperaciones').select(COLS_REC).in('estado', ['pendiente', 'en_proceso', 'error']).order('created_at', { ascending: true }),
+      sb().from('ef_revisiones').select(COLS + COLS_CP).not('constancia_pedida', 'is', null).order('constancia_pedida_at', { ascending: true })
     ])
+    CONS_OK = !cp.error
+    const consts = cp.error ? [] : (cp.data || [])
+    CONS_PED = Object.fromEntries(consts.map(r => [r.id, r]))
     const pend = pend0.error && /prioridad/.test(pend0.error.message || '') ? await qPend(false) : pend0
     // Búsquedas de placa: las abiertas y las que fallaron en los últimos 3 días.
     const bq = await sb().from('ef_busquedas').select(COLS_BUSQ)
@@ -367,8 +371,8 @@
       .order('created_at', { ascending: true })
     const busq = bq.error ? [] : (bq.data || [])
     const recs = rec.data || []
-    poner('ef-recup', (recs.length || busq.length)
-      ? `<div class="ef-h">Pedidos al bot (${recs.length + busq.length})</div>` + busq.map(tarjetaBusq).join('') + recs.map(tarjetaRecup).join('') : '')
+    poner('ef-recup', (recs.length || busq.length || consts.length)
+      ? `<div class="ef-h">Pedidos al bot (${recs.length + busq.length + consts.length})</div>` + consts.map(tarjeta).join('') + busq.map(tarjetaBusq).join('') + recs.map(tarjetaRecup).join('') : '')
     // Placas que el bot buscó y el portal no tiene: lista de consulta, plegada.
     const sr = await sb().from('ef_busquedas').select(COLS_BUSQ).eq('estado', 'lista').eq('encontradas', 0)
       .order('lista_at', { ascending: false }).limit(50)
@@ -417,11 +421,15 @@
   }
 
   // Cada 10 s, con la lista a la vista: solo cambian los estados, no lo que escribís.
-  let _refrescando = false
+  let _refrescando = false, _vueltas = 0
   setInterval(async () => {
     if (_refrescando || VISTA !== 'lista' || document.hidden || !$('ef-root') || !YO) return
     const v = $('view-ef-ihtt'); if (!v || !v.offsetParent || $('ef-modal-foto')) return
     _refrescando = true
+    // Lo que quedó "sin enviar" se reintenta solo cada 30 s.
+    if (++_vueltas % 3 === 0 && navigator.onLine !== false) {
+      try { if ((await colaTodo()).length) await procesarCola(true) } catch (e) { /* se intenta en la próxima */ }
+    }
     try { await refrescarSecciones() } catch (e) { /* sin conexión: se intenta en 10 s */ } finally { _refrescando = false }
   }, 10000)
 
@@ -429,13 +437,14 @@
     const cnt = q => q.then(r => (r.error ? '–' : r.count))
     const base = () => sb().from('ef_revisiones').select('id', { count: 'exact', head: true })
     const hoy = new Date(); hoy.setHours(0, 0, 0, 0)
-    const [pend, err, bor, emHoy, emi, rec, bus] = await Promise.all([
+    const [pend, err, bor, emHoy, emi, rec, bus, cons] = await Promise.all([
       cnt(base().in('estado', ['enviada', 'en_portal'])), cnt(base().eq('estado', 'error')), cnt(base().eq('estado', 'borrador')),
       cnt(base().eq('estado', 'emitida').gte('emitida_at', hoy.toISOString())), cnt(base().eq('estado', 'emitida')),
       cnt(sb().from('ef_recuperaciones').select('id', { count: 'exact', head: true }).in('estado', ['pendiente', 'en_proceso'])),
-      sb().from('ef_busquedas').select('id', { count: 'exact', head: true }).in('estado', ['pendiente', 'en_proceso']).then(r => (r.error ? 0 : r.count || 0))
-    ]).catch(() => ['–', '–', '–', '–', '–', '–', 0])
-    const v = { pend, error: err, bor, hoy: emHoy, emi, rec: typeof rec === 'number' ? rec + (bus || 0) : rec }
+      sb().from('ef_busquedas').select('id', { count: 'exact', head: true }).in('estado', ['pendiente', 'en_proceso']).then(r => (r.error ? 0 : r.count || 0)),
+      base().in('constancia_pedida', ['pedida', 'en_portal']).then(r => (r.error ? 0 : r.count || 0))
+    ]).catch(() => ['–', '–', '–', '–', '–', '–', 0, 0])
+    const v = { pend, error: err, bor, hoy: emHoy, emi, rec: typeof rec === 'number' ? rec + (bus || 0) + (cons || 0) : rec }
     document.querySelectorAll('#ef-kpis [data-kpi]').forEach(b => { b.textContent = v[b.dataset.kpi] ?? '–' })
   }
 
@@ -449,7 +458,10 @@
     const nada = $('ef-bor-nada'); if (nada) nada.style.display = q && !n ? '' : 'none'
   }
 
-  const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, pdf_comprobante, pdf_constancia, constancia_num, emitida_at, created_at, updated_at, bot_pc, pdf_visto_at, pdf_visto_por_nombre'
+  // Constancias pedidas aparte (botón "Pedir constancia"). CONS_OK = ya se corrió el SQL.
+  const COLS_CP = ', constancia_pedida, constancia_pedida_at, constancia_pedida_por_nombre, constancia_error'
+  let CONS_OK = false, CONS_PED = {}
+  const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, pdf_comprobante, pdf_constancia, constancia_num, emitida_at, created_at, updated_at, bot_pc, pdf_visto_at, pdf_visto_por_nombre, constancia'
   let NREC = 0   // para que una búsqueda vieja no pise a una nueva
   async function cargarRecientes () {
     const box = $('ef-recientes'); if (!box) return
@@ -633,6 +645,9 @@
   function tarjeta (r) {
     // Emitida y nadie abrió el comprobante todavía: dorada, para que la entreguen.
     const sinVer = r.estado === 'emitida' && r.pdf_comprobante && !r.pdf_visto_at
+    // Constancia pedida aparte (en el historial la fila no trae esas columnas: se busca en CONS_PED).
+    const cp = (r.constancia_pedida !== undefined ? r : CONS_PED[r.id]) || {}
+    const pedible = CONS_OK && r.estado === 'emitida' && !r.pdf_constancia && !r.constancia && !cp.constancia_pedida
     return `
       <div class="ef-card ef-row${sinVer ? ' ef-sinver' : ''}"><div>
         ${r._pos ? `<span class="ef-badge" style="background:var(--gold-soft);color:var(--gold);margin-right:6px">${r._pos}º</span>` : ''}<b class="ef-big" style="font-size:17px">${esc(r.placa)}</b> <small style="color:var(--text3)">${esc(r.resultado)}</small><br>
@@ -648,12 +663,18 @@
           ${r.pdf_comprobante ? `<button class="btn ${sinVer ? 'btn-gold' : 'btn-ghost'}" data-act="pdf" data-path="${esc(r.pdf_comprobante)}" ${sinVer ? `data-visto="${esc(r.id)}"` : ''}>📄 Comprobante</button>` : ''}
           ${r.pdf_constancia ? `<button class="btn btn-ghost" data-act="pdf" data-path="${esc(r.pdf_constancia)}">📄 Constancia${r.constancia_num ? ' ' + esc(r.constancia_num) : ''}</button>` : ''}
         </div>` : ''}
+        ${cp.constancia_pedida === 'pedida' ? `<div style="color:var(--purple-fg);font-size:12px;margin-top:4px">📄 Constancia pedida al bot${cp.constancia_pedida_por_nombre ? ' por ' + esc(cp.constancia_pedida_por_nombre) : ''}${cp.constancia_pedida_at ? ' · ' + fechaCorta(cp.constancia_pedida_at) : ''}: la llena la próxima vez que corra.</div>` : ''}
+        ${cp.constancia_pedida === 'en_portal' ? `<div style="color:var(--purple-fg);font-size:12px;margin-top:4px">📄 El bot está llenando la constancia en el portal${cp.bot_pc ? ' (' + esc(cp.bot_pc) + ')' : ''}…</div>` : ''}
+        ${cp.constancia_pedida === 'error' ? `<div class="ef-err">📄 Constancia: ${esc(cp.constancia_error || 'falló')}</div>` : ''}
       </div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
         <span class="ef-badge ef-b-${esc(r.estado)}">${esc(LBL[r.estado] || r.estado)}</span>
         ${r.estado === 'en_portal' && r.bot_pc ? `<small style="color:var(--text3);font-size:11px">🤖 ${esc(r.bot_pc)}</small>` : ''}
         ${r._pos > 1 ? `<button class="btn btn-ghost" data-act="primero" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" style="padding:6px 12px" title="El bot la llena antes que las demás">⬆ Primero</button>` : ''}
         ${['enviada', 'error'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="editar" data-id="${esc(r.id)}" style="padding:6px 12px">✏️ Editar</button>` : ''}
         ${['en_portal', 'emitida', 'anulada'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="ver" data-id="${esc(r.id)}" style="padding:6px 12px">👁 Ver</button>` : ''}
+        ${pedible ? `<button class="btn btn-ghost" data-act="constancia-pedir" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" data-ftt="${esc(r.revision_ihtt || '')}" style="padding:6px 12px" title="El bot llena Constancias → Nueva Constancia con los datos de esta revisión">📄 Pedir constancia</button>` : ''}
+        ${cp.constancia_pedida === 'error' ? `<button class="btn btn-ghost" data-act="constancia-pedir" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" data-ftt="${esc(r.revision_ihtt || '')}" style="padding:6px 12px">↻ Reintentar constancia</button>` : ''}
+        ${['pedida', 'error'].includes(cp.constancia_pedida) ? `<button class="btn btn-ghost" data-act="constancia-cancelar" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" style="padding:6px 12px">✕ Quitar pedido</button>` : ''}
         ${r.estado === 'emitida' && esAdmin() ? `<button class="btn btn-ghost" data-act="corregir" data-id="${esc(r.id)}" style="padding:6px 12px">🔁 Corregir</button>` : ''}
       </div></div>`
   }
@@ -1106,7 +1127,7 @@
   }
 
   let _enCola = false
-  async function procesarCola () {
+  async function procesarCola (solo) {
     if (_enCola) return
     _enCola = true
     let enviadas = 0, borradores = 0
@@ -1137,14 +1158,18 @@
           }
           await colaDel(item.row.id); if (item.row.estado === 'borrador') borradores++; else enviadas++
         } catch (e) {
-          item.error = (navigator.onLine === false ? 'Sin conexión. ' : '') + (e.message || String(e))
+          const m = e.message || String(e)
+          item.error = navigator.onLine === false || /failed to fetch|networkerror|load failed|network request failed/i.test(m)
+            ? 'Se cortó la conexión al enviar. Está guardada en este aparato y se reintenta sola.'
+            : m
           await colaPut(item.row.id, item)
         }
       }
     } finally { _enCola = false }
     if (enviadas) toast(`✓ ${enviadas} revisión(es) enviadas`, 'success')
     if (borradores) toast(`📝 ${borradores} borrador(es) guardado(s) en CONTAMAX`, 'success')
-    if (VISTA === 'lista') renderLista()
+    // En el reintento automático solo se redibuja si algo salió (no molesta al escribir).
+    if (VISTA === 'lista' && (!solo || enviadas || borradores)) renderLista()
   }
   window.addEventListener('online', () => { if (YO) procesarCola() })
 
@@ -1204,6 +1229,21 @@
       if (R && R.placa && !confirm(`Tenés sin terminar la revisión de ${R.placa}. Si empezás otra, esa se pierde (guardala antes como borrador). ¿Seguir?`)) return
       R = nuevaRevision(); FOTOS = {}; VISTA = 'form'; renderForm(); return }
     if (act === 'reintentar') { procesarCola(); return }
+    if (act === 'constancia-pedir') {
+      const ftt = el.dataset.ftt ? ` (${el.dataset.ftt})` : ''
+      if (!confirm(`¿Pedir la constancia de repotenciación de ${el.dataset.placa}${ftt}?\n\nEl bot la llena en el portal (Constancias → Nueva Constancia) con los datos de esta revisión y espera que alguien le dé Guardar.`)) return
+      const { error } = await sb().rpc('ef_pedir_constancia', { p_id: el.dataset.id })
+      if (error) { toast('No se pudo: ' + error.message, 'error'); return }
+      toast(`Constancia de ${el.dataset.placa} pedida: el bot la llena la próxima vez que corra.`, 'success')
+      await refrescarSecciones(); return
+    }
+    if (act === 'constancia-cancelar') {
+      if (!confirm(`¿Quitar el pedido de constancia de ${el.dataset.placa}?`)) return
+      const { error } = await sb().rpc('ef_cancelar_constancia', { p_id: el.dataset.id })
+      if (error) { toast('No se pudo: ' + error.message, 'error'); return }
+      toast('Pedido de constancia quitado.')
+      await refrescarSecciones(); return
+    }
     if (act === 'primero') {
       const { error } = await sb().rpc('ef_poner_primero', { p_id: el.dataset.id })
       if (error) { toast('No se pudo: ' + error.message, 'error'); return }
