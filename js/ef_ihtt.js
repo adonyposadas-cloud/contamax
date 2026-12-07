@@ -201,6 +201,8 @@
       <style>
         .ef-wrap{max-width:760px;margin:0 auto;padding:0 4px 90px}
         .ef-card{background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:10px}
+        .ef-grp{margin:20px 0 8px}.ef-grp>summary{cursor:pointer;list-style:none;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg2)}
+        .ef-grp>summary::-webkit-details-marker{display:none}.ef-grp>summary .ef-h::after{content:' ▸'}.ef-grp[open]>summary .ef-h::after{content:' ▾'}.ef-grp[open]>summary{margin-bottom:10px}
         .ef-h{font-size:11px;font-weight:800;letter-spacing:.08em;color:var(--gold);text-transform:uppercase;margin:20px 0 8px}
         .ef-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
         @media (max-width:560px){.ef-grid{grid-template-columns:1fr}}
@@ -312,6 +314,8 @@
         <button class="btn btn-ghost" style="width:100%" data-act="reintentar">↻ Reintentar envío</button>` : ''}
       <div class="ef-kpis" id="ef-kpis">${[['pend', 'Pendientes portal', 'blue'], ['error', 'Con error', 'red'], ['bor', 'Borradores', 'amber'], ['hoy', 'Emitidas hoy', 'green'], ['emi', 'Emitidas', 'green'], ['rec', 'Pedidos al bot', 'purple']]
         .map(([k, l, c]) => `<div class="ef-kpi"><b data-kpi="${k}">…</b><span><i style="background:var(--${c})"></i>${l}</span></div>`).join('')}</div>
+      <div id="ef-pend"></div>
+      <div id="ef-borradores"></div>
       <div class="ef-card" style="margin-top:10px">
         <div style="font-size:12px;font-weight:700;color:var(--text2);margin-bottom:6px">Consultar una placa en el IHTT (y pedir sus PDF)</div>
         <div style="display:flex;gap:8px"><input class="ef-in" id="ef-cons-placa" placeholder="Placa" value="${esc(CONSULTA.placa)}" autocomplete="off" style="padding:9px 10px;font-size:15px;text-transform:uppercase;font-family:var(--mono)">
@@ -320,8 +324,6 @@
       </div>
       <div id="ef-recup"></div>
       <div id="ef-sinres"></div>
-      <div id="ef-pend"></div>
-      <div id="ef-borradores"></div>
       <div class="ef-h" id="ef-h-rec">Historial</div>
       <div class="ef-fil">
         <input class="ef-in q" data-fil="q" placeholder="🔍 Placa, FTT o constancia" value="${esc(FILTRO.q)}" autocomplete="off">
@@ -333,6 +335,15 @@
       <div id="ef-recientes"><div style="color:var(--text3);padding:10px">Cargando…</div></div>
       <div id="ef-pag"></div>`
     await refrescarSecciones()
+  }
+
+  // Lista con título; con más de 3 queda plegada (se ve el título con las placas).
+  function grupo (titulo, filas, html, extra) {
+    if (filas.length <= 3) return `<div class="ef-h">${titulo}</div>` + (extra || '') + html
+    const placas = [...new Set(filas.map(r => r.placa).filter(Boolean))]
+    const muestra = placas.slice(0, 6).join(', ') + (placas.length > 6 ? ` y ${placas.length - 6} más` : '')
+    return `<details class="ef-grp"><summary><span class="ef-h" style="margin:0">${titulo}</span>
+      <small style="display:block;color:var(--text3);font-weight:400;margin-top:3px">${esc(muestra)} · tocá para ver</small></summary>${extra || ''}${html}</details>`
   }
 
   // Pone el HTML de una sección solo si cambió, y nunca mientras escribís en ella.
@@ -371,8 +382,14 @@
       .order('created_at', { ascending: true })
     const busq = bq.error ? [] : (bq.data || [])
     const recs = rec.data || []
-    poner('ef-recup', (recs.length || busq.length || consts.length)
-      ? `<div class="ef-h">Pedidos al bot (${recs.length + busq.length + consts.length})</div>` + consts.map(tarjeta).join('') + busq.map(tarjetaBusq).join('') + recs.map(tarjetaRecup).join('') : '')
+    const nPed = recs.length + busq.length + consts.length
+    const conErr = consts.filter(r => r.constancia_pedida === 'error').map(tarjeta)
+      .concat(busq.filter(b => b.estado === 'error').map(tarjetaBusq), recs.filter(r => r.estado === 'error').map(tarjetaRecup))
+    const sub = (t, l, f) => l.length ? (nPed > 3 && l.length < nPed ? `<div style="font-size:12px;font-weight:700;color:var(--text2);margin:10px 0 6px">${t} (${l.length})</div>` : '') + l.map(f).join('') : ''
+    const okC = consts.filter(r => r.constancia_pedida !== 'error'), okB = busq.filter(b => b.estado !== 'error'), okR = recs.filter(r => r.estado !== 'error')
+    poner('ef-recup', !nPed ? '' : (conErr.length ? `<div class="ef-h">Pedidos al bot con error (${conErr.length})</div>` + conErr.join('') : '') +
+      (okC.length + okB.length + okR.length ? grupo(`Pedidos al bot (${okC.length + okB.length + okR.length})`, okC.concat(okB, okR),
+        sub('📄 Constancias', okC, tarjeta) + sub('🔎 Búsquedas de placa', okB, tarjetaBusq) + sub('⬇️ PDF por bajar', okR, tarjetaRecup)) : ''))
     // Placas que el bot buscó y el portal no tiene: lista de consulta, plegada.
     const sr = await sb().from('ef_busquedas').select(COLS_BUSQ).eq('estado', 'lista').eq('encontradas', 0)
       .order('lista_at', { ascending: false }).limit(50)
@@ -391,10 +408,18 @@
     }
     if (!bor.error) {
       // Con más de 5 borradores sale un buscador (placa o quien la hizo); filtra en la misma pantalla.
-      poner('ef-borradores', !(bor.data && bor.data.length) ? '' : `<div class="ef-h">Borradores sin enviar (<span id="ef-bor-n">${bor.data.length}</span>)</div>` +
-        (bor.data.length > 5 ? `<input class="ef-in" data-fil="bor" placeholder="🔍 Buscar borrador por placa o quién lo hizo" value="${esc(FILTRO.bor)}" autocomplete="off" style="padding:9px 10px;font-size:14px;margin-bottom:10px">
-          <div id="ef-bor-nada" class="ef-card" style="color:var(--text3);display:none">Ningún borrador con esa búsqueda.</div>` : '') +
-        bor.data.map(r => `
+      poner('ef-borradores', !(bor.data && bor.data.length) ? '' : grupo(`Borradores sin enviar (<span id="ef-bor-n">${bor.data.length}</span>)`, bor.data,
+        bor.data.map(tarjetaBor).join(''),
+        bor.data.length > 5 ? `<input class="ef-in" data-fil="bor" placeholder="🔍 Buscar borrador por placa o quién lo hizo" value="${esc(FILTRO.bor)}" autocomplete="off" style="padding:9px 10px;font-size:14px;margin-bottom:10px">
+          <div id="ef-bor-nada" class="ef-card" style="color:var(--text3);display:none">Ningún borrador con esa búsqueda.</div>` : ''))
+    }
+    filtrarBorradores()
+    await cargarRecientes()
+    await seguirConsulta()
+  }
+
+  function tarjetaBor (r) {
+    return `
         <div class="ef-card ef-row" data-bor="${esc(norm((r.placa || '') + ' ' + (r.realizado_por_nombre || '') + ' ' + (r.reemplaza_ihtt || '')))}"><div>
           <b class="ef-big" style="font-size:17px">${esc(r.placa)}</b><br>
           <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · guardado ${fechaCorta(r.updated_at || r.created_at)}</small>
@@ -405,10 +430,10 @@
             <button class="btn btn-ghost" data-act="borrar-borrador" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" style="padding:6px 10px;color:var(--red-fg)" title="Eliminar borrador">🗑</button>
             <button class="btn btn-gold" data-act="editar" data-id="${esc(r.id)}" style="padding:6px 12px">Continuar</button>
           </div>
-        </div></div>`).join(''))
-    }
-    filtrarBorradores()
-    await cargarRecientes()
+        </div></div>`
+  }
+
+  async function seguirConsulta () {
     // Placa consultada que el bot está buscando: al terminar, se actualiza su resultado.
     if (CONSULTA.placa && CONSULTA.busq && ['pendiente', 'en_proceso'].includes(CONSULTA.busq.estado)) {
       const b = await sb().from('ef_busquedas').select('estado').eq('id', CONSULTA.busq.id).maybeSingle()
