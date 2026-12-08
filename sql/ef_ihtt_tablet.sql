@@ -680,3 +680,94 @@ drop trigger if exists ef_revisiones_bitacora on public.ef_revisiones;
 create trigger ef_revisiones_bitacora after insert or update on public.ef_revisiones
   for each row execute function public.ef_revisiones_bitacora();
 commit;
+
+-- 17) ANULAR (solo super admin). Para una revisión emitida que se canceló en el portal
+--     (Revisiones → Cancelar Revisión) sin hacer otra en su lugar: queda anulada
+--     con su motivo y sale de la conciliación (descartada) si no se facturó.
+begin;
+alter table public.ef_revisiones add column if not exists anulada_motivo text;
+alter table public.ef_revisiones add column if not exists anulada_por_nombre text;
+alter table public.ef_revisiones add column if not exists anulada_at timestamptz;
+
+create or replace function public.ef_anular(p_id uuid, p_motivo text) returns text
+language plpgsql security definer set search_path = public as $$
+declare
+  v_nombre text; v_ftt text; v_n int; v_fact int;
+begin
+  if not exists (select 1 from usuarios where auth_user_id = auth.uid() and rol = 'super_admin' and coalesce(activo, true))
+    then raise exception 'Solo el super admin puede anular'; end if;
+  if length(trim(coalesce(p_motivo, ''))) < 5 then raise exception 'Escribí el motivo'; end if;
+  select nombre into v_nombre from usuarios where auth_user_id = auth.uid();
+  update ef_revisiones
+     set estado = 'anulada', anulada_motivo = trim(p_motivo), anulada_por_nombre = v_nombre,
+         anulada_at = now(), constancia_pedida = null, constancia_error = null
+   where id = p_id and estado = 'emitida'
+  returning revision_ihtt into v_ftt;
+  if not found then raise exception 'Solo se anula una revisión emitida'; end if;
+  if v_ftt is null then return 'Anulada.'; end if;
+  select count(*) filter (where facturado) into v_fact from estados_fisicos where revision = v_ftt and not coalesce(descartado, false);
+  update estados_fisicos
+     set descartado = true, motivo_descarte = 'Anulada: ' || trim(p_motivo), descartado_por = v_nombre,
+         fecha_descarte = now(), monto = 0
+   where revision = v_ftt and not coalesce(facturado, false) and not coalesce(descartado, false);
+  get diagnostics v_n = row_count;
+  return case
+    when v_fact > 0 then 'Anulada. OJO: ' || v_ftt || ' ya estaba FACTURADA en la conciliación: revisala ahí.'
+    when v_n > 0 then 'Anulada y descartada de la conciliación.'
+    else 'Anulada (no estaba pendiente en la conciliación).' end;
+end $$;
+revoke all on function public.ef_anular(uuid, text) from public, anon;
+grant execute on function public.ef_anular(uuid, text) to authenticated;
+
+create or replace function public.ef_revisiones_bitacora() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_por text;
+  v_bot text := 'Bot' || coalesce(' (' || new.bot_pc || ')', '');
+begin
+  select nombre into v_por from usuarios where auth_user_id = auth.uid();
+  if v_por is null and coalesce(auth.jwt() ->> 'role', '') = 'service_role' then v_por := v_bot; end if;
+
+  if tg_op = 'INSERT' then
+    insert into ef_eventos (revision_id, tipo, texto, por) values (new.id, 'creada',
+      case when new.estado = 'borrador' then 'Guardada como borrador' else 'Llenada y enviada al bot' end
+      || coalesce(' · corrige a ' || new.reemplaza_ihtt, ''), coalesce(new.realizado_por_nombre, v_por));
+    return new;
+  end if;
+
+  if new.estado is distinct from old.estado then
+    insert into ef_eventos (revision_id, tipo, texto, por) values (new.id, 'estado:' || new.estado,
+      case new.estado
+        when 'enviada'   then case old.estado when 'borrador' then 'Borrador completado y enviado al bot'
+                                              when 'error' then 'Reintentada: vuelve a la cola del bot'
+                                              else 'Vuelve a la cola del bot' end
+        when 'en_portal' then 'El bot la está llenando en el portal'
+        when 'error'     then 'Error: ' || coalesce(new.error_msg, 'sin detalle')
+        when 'emitida'   then 'Emitida en el IHTT' || coalesce(' · ' || new.revision_ihtt, '') || coalesce(' · constancia ' || new.constancia_num, '')
+        when 'anulada'   then 'Anulada' || coalesce(' · la reemplaza ' || new.reemplazada_por_ihtt, '') || coalesce(' · motivo: ' || new.anulada_motivo, '')
+        else 'Estado: ' || new.estado end,
+      case when new.estado in ('en_portal', 'emitida') and v_por is null then v_bot else v_por end);
+  end if;
+
+  if new.editado_at is distinct from old.editado_at and new.editado_at is not null then
+    insert into ef_eventos (revision_id, tipo, texto, por) values (new.id, 'editada', 'Editada', coalesce(new.editado_por_nombre, v_por));
+  end if;
+  if old.pdf_visto_at is null and new.pdf_visto_at is not null then
+    insert into ef_eventos (revision_id, tipo, texto, por) values (new.id, 'visto', 'Abrió el comprobante', coalesce(new.pdf_visto_por_nombre, v_por));
+  end if;
+  if new.prioridad is distinct from old.prioridad and new.prioridad is not null then
+    insert into ef_eventos (revision_id, tipo, texto, por) values (new.id, 'primero', 'Pasada de primera en la cola del bot', v_por);
+  end if;
+  if new.constancia_pedida is distinct from old.constancia_pedida then
+    insert into ef_eventos (revision_id, tipo, texto, por) values (new.id, 'constancia',
+      case
+        when new.constancia_pedida = 'pedida'    then 'Constancia pedida al bot'
+        when new.constancia_pedida = 'en_portal' then 'El bot está llenando la constancia en el portal'
+        when new.constancia_pedida = 'error'     then 'Constancia con error: ' || coalesce(new.constancia_error, 'sin detalle')
+        when new.pdf_constancia is not null      then 'Constancia emitida' || coalesce(' · ' || new.constancia_num, '')
+        else 'Pedido de constancia quitado' end,
+      case when new.constancia_pedida = 'pedida' then coalesce(new.constancia_pedida_por_nombre, v_por) else coalesce(v_por, v_bot) end);
+  end if;
+  return new;
+end $$;
+commit;

@@ -283,6 +283,7 @@
   }
 
   const esAdmin = () => !!YO && ['admin', 'super_admin'].includes(YO.rol)
+  const esSuper = () => !!YO && YO.rol === 'super_admin'
 
   async function cargarYo () {
     const { data: { user } } = await sb().auth.getUser()
@@ -704,7 +705,7 @@
         ${pedible ? `<button class="btn btn-ghost" data-act="constancia-pedir" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" data-ftt="${esc(r.revision_ihtt || '')}" style="padding:6px 12px" title="El bot llena Constancias → Nueva Constancia con los datos de esta revisión">📄 Pedir constancia</button>` : ''}
         ${cp.constancia_pedida === 'error' ? `<button class="btn btn-ghost" data-act="constancia-pedir" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" data-ftt="${esc(r.revision_ihtt || '')}" style="padding:6px 12px">↻ Reintentar constancia</button>` : ''}
         ${['pedida', 'error'].includes(cp.constancia_pedida) ? `<button class="btn btn-ghost" data-act="constancia-cancelar" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" style="padding:6px 12px">✕ Quitar pedido</button>` : ''}
-        ${conCorregir ? `<div style="display:flex;gap:6px"><button class="btn btn-ghost" data-act="corregir" data-id="${esc(r.id)}" style="padding:6px 12px">🔁 Corregir</button>${reloj}</div>` : ''}
+        ${conCorregir ? `<div style="display:flex;gap:6px"><button class="btn btn-ghost" data-act="corregir" data-id="${esc(r.id)}" style="padding:6px 12px">🔁 Corregir</button>${esSuper() ? `<button class="btn btn-ghost" data-act="anular" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" data-ftt="${esc(r.revision_ihtt || '')}" style="padding:6px 10px;color:var(--red-fg)" title="Ya se canceló en el portal y no se hace otra en su lugar">⛔ Anular</button>` : ''}${reloj}</div>` : ''}
       </div></div>`
   }
 
@@ -1307,6 +1308,25 @@
       R = nuevaRevision(); FOTOS = {}; VISTA = 'form'; renderForm(); return }
     if (act === 'reintentar') { procesarCola(); return }
     if (act === 'historial') { verHistorial(el.dataset.id); return }
+    if (act === 'anular') {
+      if (!esSuper()) return
+      const ftt = el.dataset.ftt || el.dataset.placa
+      const motivo = prompt(`Anular ${el.dataset.placa} · ${ftt}
+
+Primero cancelala en el portal (Revisiones → Cancelar Revisión).
+Aquí queda anulada y sale de la conciliación si no se facturó.
+
+Motivo:`)
+      if (motivo === null) return
+      if (motivo.trim().length < 5) { toast('Escribí el motivo', 'error'); return }
+      if (!confirm(`¿Ya cancelaste ${ftt} en el portal del IHTT?
+
+Aceptar = anularla en CONTAMAX.`)) return
+      const { data, error } = await sb().rpc('ef_anular', { p_id: el.dataset.id, p_motivo: motivo.trim() })
+      if (error) { toast('No se pudo: ' + error.message, 'error'); return }
+      toast(`${el.dataset.placa}: ${data || 'anulada'}`, /OJO/.test(data || '') ? 'error' : 'success')
+      await refrescarSecciones(); return
+    }
     if (act === 'cerrar-hist') { if (ev.target === el || el.tagName === 'BUTTON') cerrarHist(); return }
     if (act === 'constancia-pedir') {
       const ftt = el.dataset.ftt ? ` (${el.dataset.ftt})` : ''
