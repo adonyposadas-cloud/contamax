@@ -118,6 +118,21 @@ async function initSession(user) {
     toast('No se encontró perfil de usuario. Contacta al administrador.', 'error')
     return
   }
+  // Usuario desactivado en Gestión de usuarios: no entra. Antes solo se marcaba
+  // "Inactivo" y la sesión abría igual (también con la sesión guardada al recargar).
+  if (profile.activo === false) {
+    await logActividad('login_bloqueado', 'auth', 'Intento de inicio de sesión con usuario desactivado')
+    currentProfile = null
+    await sb.auth.signOut()
+    hideOverlay()
+    showScreen('login-screen')
+    const b = document.getElementById('btn-login'); if (b) b.disabled = false
+    const l = document.getElementById('login-label'); if (l) l.textContent = 'Ingresar al sistema'
+    const err = document.getElementById('login-error')
+    if (err) showError(err, 'Tu usuario está desactivado. Contacta al administrador.')
+    else toast('Tu usuario está desactivado. Contacta al administrador.', 'error')
+    return
+  }
   // Rol "admin": MISMO poder que super_admin en toda la app (data + botones), pero su
   // navegación se restringe a sus casillas (se resuelve en setupUI con _adminRestringido).
   // Aliasando rol a 'super_admin' acá, todos los chequeos '=== super_admin' lo aceptan
@@ -989,6 +1004,9 @@ window.toggleUsuarioActivo = async (id, activo) => {
   const { error } = await sb.from('usuarios').update({ activo: !activo }).eq('id', id)
   if (error) { toast('Error: ' + error.message, 'error'); return }
   toast(activo ? 'Usuario desactivado' : 'Usuario reactivado', 'success')
+  const u = (window._allUsuarios || []).find(x => x.id === id)
+  logActividad(activo ? 'usuario_desactivado' : 'usuario_reactivado', 'usuarios',
+    `${activo ? 'Desactivó' : 'Reactivó'} a ${u?.nombre || id}`, id)
   loadUsuarios()
 }
 
