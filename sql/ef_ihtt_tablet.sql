@@ -604,3 +604,79 @@ end $$;
 revoke all on function public.ef_cancelar_constancia(uuid) from public, anon;
 grant execute on function public.ef_cancelar_constancia(uuid) to authenticated;
 commit;
+
+-- 16) HISTORIAL DE CADA REVISIÓN. Un disparador anota lo que le pasa a la ficha
+--     (enviada, editada, el bot la llenó, error, emitida, vista, constancia,
+--     corregida/anulada) con fecha y quién. Botón "🕘 Historial" en CONTAMAX.
+--     Lo de antes de este paso se arma con las fechas que ya tiene la fila.
+begin;
+create table if not exists public.ef_eventos (
+  id          bigserial primary key,
+  revision_id uuid not null references public.ef_revisiones(id) on delete cascade,
+  at          timestamptz not null default now(),
+  tipo        text not null,
+  texto       text not null,
+  por         text
+);
+create index if not exists ef_eventos_rev on public.ef_eventos (revision_id, at);
+alter table public.ef_eventos enable row level security;
+grant select on public.ef_eventos to authenticated;
+drop policy if exists ef_ev_select on public.ef_eventos;
+create policy ef_ev_select on public.ef_eventos for select to authenticated using (ef_puede());
+
+create or replace function public.ef_revisiones_bitacora() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_por text;
+  v_bot text := 'Bot' || coalesce(' (' || new.bot_pc || ')', '');
+begin
+  select nombre into v_por from usuarios where auth_user_id = auth.uid();
+  if v_por is null and coalesce(auth.jwt() ->> 'role', '') = 'service_role' then v_por := v_bot; end if;
+
+  if tg_op = 'INSERT' then
+    insert into ef_eventos (revision_id, tipo, texto, por) values (new.id, 'creada',
+      case when new.estado = 'borrador' then 'Guardada como borrador' else 'Llenada y enviada al bot' end
+      || coalesce(' · corrige a ' || new.reemplaza_ihtt, ''), coalesce(new.realizado_por_nombre, v_por));
+    return new;
+  end if;
+
+  if new.estado is distinct from old.estado then
+    insert into ef_eventos (revision_id, tipo, texto, por) values (new.id, 'estado:' || new.estado,
+      case new.estado
+        when 'enviada'   then case old.estado when 'borrador' then 'Borrador completado y enviado al bot'
+                                              when 'error' then 'Reintentada: vuelve a la cola del bot'
+                                              else 'Vuelve a la cola del bot' end
+        when 'en_portal' then 'El bot la está llenando en el portal'
+        when 'error'     then 'Error: ' || coalesce(new.error_msg, 'sin detalle')
+        when 'emitida'   then 'Emitida en el IHTT' || coalesce(' · ' || new.revision_ihtt, '') || coalesce(' · constancia ' || new.constancia_num, '')
+        when 'anulada'   then 'Anulada' || coalesce(' · la reemplaza ' || new.reemplazada_por_ihtt, '')
+        else 'Estado: ' || new.estado end,
+      case when new.estado in ('en_portal', 'emitida') and v_por is null then v_bot else v_por end);
+  end if;
+
+  if new.editado_at is distinct from old.editado_at and new.editado_at is not null then
+    insert into ef_eventos (revision_id, tipo, texto, por) values (new.id, 'editada', 'Editada', coalesce(new.editado_por_nombre, v_por));
+  end if;
+  if old.pdf_visto_at is null and new.pdf_visto_at is not null then
+    insert into ef_eventos (revision_id, tipo, texto, por) values (new.id, 'visto', 'Abrió el comprobante', coalesce(new.pdf_visto_por_nombre, v_por));
+  end if;
+  if new.prioridad is distinct from old.prioridad and new.prioridad is not null then
+    insert into ef_eventos (revision_id, tipo, texto, por) values (new.id, 'primero', 'Pasada de primera en la cola del bot', v_por);
+  end if;
+  if new.constancia_pedida is distinct from old.constancia_pedida then
+    insert into ef_eventos (revision_id, tipo, texto, por) values (new.id, 'constancia',
+      case
+        when new.constancia_pedida = 'pedida'    then 'Constancia pedida al bot'
+        when new.constancia_pedida = 'en_portal' then 'El bot está llenando la constancia en el portal'
+        when new.constancia_pedida = 'error'     then 'Constancia con error: ' || coalesce(new.constancia_error, 'sin detalle')
+        when new.pdf_constancia is not null      then 'Constancia emitida' || coalesce(' · ' || new.constancia_num, '')
+        else 'Pedido de constancia quitado' end,
+      case when new.constancia_pedida = 'pedida' then coalesce(new.constancia_pedida_por_nombre, v_por) else coalesce(v_por, v_bot) end);
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists ef_revisiones_bitacora on public.ef_revisiones;
+create trigger ef_revisiones_bitacora after insert or update on public.ef_revisiones
+  for each row execute function public.ef_revisiones_bitacora();
+commit;

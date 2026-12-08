@@ -309,7 +309,7 @@
       <button class="btn btn-gold" style="width:100%;padding:18px;font-size:17px;margin:6px 0 4px" data-act="nueva">＋ Nuevo estado físico</button>
       ${cola.length ? `<div class="ef-h">En la tablet, falta enviar (${cola.length})</div>
         ${cola.map(c => `<div class="ef-card ef-row"><div><b class="ef-big" style="font-size:17px">${esc(c.row.placa)}</b><br>
-          <small style="color:var(--text3)">${esc(c.row.formulario)}</small>${c.error ? `<div class="ef-err">${esc(c.error)}</div>` : ''}</div>
+          <small style="color:var(--text3)">${esc(c.row.formulario)}${c.row.realizado_por_nombre ? ' · llenada por ' + esc(c.row.realizado_por_nombre) : ''}</small>${c.error ? `<div class="ef-err">${esc(c.error)}</div>` : ''}</div>
           <span class="ef-badge ef-b-cola">sin enviar</span></div>`).join('')}
         <button class="btn btn-ghost" style="width:100%" data-act="reintentar">↻ Reintentar envío</button>` : ''}
       <div class="ef-kpis" id="ef-kpis">${[['pend', 'Pendientes portal', 'blue'], ['error', 'Con error', 'red'], ['bor', 'Borradores', 'amber'], ['hoy', 'Emitidas hoy', 'green'], ['emi', 'Emitidas', 'green'], ['rec', 'Pedidos al bot', 'purple']]
@@ -673,6 +673,11 @@
     // Constancia pedida aparte (en el historial la fila no trae esas columnas: se busca en CONS_PED).
     const cp = (r.constancia_pedida !== undefined ? r : CONS_PED[r.id]) || {}
     const pedible = CONS_OK && r.estado === 'emitida' && !r.pdf_constancia && !r.constancia && !cp.constancia_pedida
+    // Historial: solo el reloj, a la par de Corregir (o de Ver/Editar si no hay Corregir).
+    const conCorregir = r.estado === 'emitida' && esAdmin()
+    const reloj = `<button class="btn btn-ghost" data-act="historial" data-id="${esc(r.id)}" style="padding:6px 9px" title="Historial de esta revisión" aria-label="Historial">🕘</button>`
+    const abrir = ['enviada', 'error'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="editar" data-id="${esc(r.id)}" style="padding:6px 12px">✏️ Editar</button>`
+      : ['en_portal', 'emitida', 'anulada'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="ver" data-id="${esc(r.id)}" style="padding:6px 12px">👁 Ver</button>` : ''
     return `
       <div class="ef-card ef-row${sinVer ? ' ef-sinver' : ''}"><div>
         ${r._pos ? `<span class="ef-badge" style="background:var(--gold-soft);color:var(--gold);margin-right:6px">${r._pos}º</span>` : ''}<b class="ef-big" style="font-size:17px">${esc(r.placa)}</b> <small style="color:var(--text3)">${esc(r.resultado)}</small><br>
@@ -695,14 +700,52 @@
         <span class="ef-badge ef-b-${esc(r.estado)}">${esc(LBL[r.estado] || r.estado)}</span>
         ${r.estado === 'en_portal' && r.bot_pc ? `<small style="color:var(--text3);font-size:11px">🤖 ${esc(r.bot_pc)}</small>` : ''}
         ${r._pos > 1 ? `<button class="btn btn-ghost" data-act="primero" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" style="padding:6px 12px" title="El bot la llena antes que las demás">⬆ Primero</button>` : ''}
-        ${['enviada', 'error'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="editar" data-id="${esc(r.id)}" style="padding:6px 12px">✏️ Editar</button>` : ''}
-        ${['en_portal', 'emitida', 'anulada'].includes(r.estado) ? `<button class="btn btn-ghost" data-act="ver" data-id="${esc(r.id)}" style="padding:6px 12px">👁 Ver</button>` : ''}
+        ${!conCorregir ? `<div style="display:flex;gap:6px">${abrir}${reloj}</div>` : abrir}
         ${pedible ? `<button class="btn btn-ghost" data-act="constancia-pedir" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" data-ftt="${esc(r.revision_ihtt || '')}" style="padding:6px 12px" title="El bot llena Constancias → Nueva Constancia con los datos de esta revisión">📄 Pedir constancia</button>` : ''}
         ${cp.constancia_pedida === 'error' ? `<button class="btn btn-ghost" data-act="constancia-pedir" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" data-ftt="${esc(r.revision_ihtt || '')}" style="padding:6px 12px">↻ Reintentar constancia</button>` : ''}
         ${['pedida', 'error'].includes(cp.constancia_pedida) ? `<button class="btn btn-ghost" data-act="constancia-cancelar" data-id="${esc(r.id)}" data-placa="${esc(r.placa)}" style="padding:6px 12px">✕ Quitar pedido</button>` : ''}
-        ${r.estado === 'emitida' && esAdmin() ? `<button class="btn btn-ghost" data-act="corregir" data-id="${esc(r.id)}" style="padding:6px 12px">🔁 Corregir</button>` : ''}
+        ${conCorregir ? `<div style="display:flex;gap:6px"><button class="btn btn-ghost" data-act="corregir" data-id="${esc(r.id)}" style="padding:6px 12px">🔁 Corregir</button>${reloj}</div>` : ''}
       </div></div>`
   }
+
+  // ── HISTORIAL de una revisión: lo anotado por la base (ef_eventos) y, para lo
+  //    de antes de esa bitácora, lo que se sabe por las fechas de la fila.
+  async function verHistorial (id) {
+    cerrarHist()
+    const m = document.createElement('div')
+    m.id = 'ef-modal-hist'
+    m.setAttribute('data-act', 'cerrar-hist')
+    m.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:14px'
+    m.innerHTML = `<div class="ef-card" style="width:100%;max-width:560px;max-height:85vh;overflow:auto;margin:0"><div style="color:var(--text3)">Cargando historial…</div></div>`
+    $('view-ef-ihtt').appendChild(m)
+    const [fr, ev] = await Promise.all([
+      sb().from('ef_revisiones').select('id, placa, formulario, estado, revision_ihtt, created_at, realizado_por_nombre, editado_at, editado_por_nombre, emitida_at, constancia_num, pdf_visto_at, pdf_visto_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, error_msg, bot_pc, constancia_pedida_at, constancia_pedida_por_nombre').eq('id', id).maybeSingle(),
+      sb().from('ef_eventos').select('at, tipo, texto, por').eq('revision_id', id).order('at', { ascending: true }).order('id', { ascending: true })
+    ])
+    const caja = m.firstElementChild; if (!caja || !$('ef-modal-hist')) return
+    if (fr.error || !fr.data) { caja.innerHTML = `<div class="ef-err">No se pudo leer: ${esc((fr.error && fr.error.message) || 'no existe')}</div>`; return }
+    const r = fr.data, log = ev.error ? [] : (ev.data || [])
+    const hay = t => log.some(e => e.tipo === t || e.tipo.startsWith(t + ':') || (t === 'creada' && e.tipo === 'creada'))
+    const items = log.map(e => ({ at: e.at, texto: e.texto, por: e.por }))
+    // Lo de antes de la bitácora, deducido de la fila.
+    if (!hay('creada')) items.push({ at: r.created_at, texto: r.reemplaza_ihtt ? `Llenada (corrige a ${r.reemplaza_ihtt})` : 'Llenada en la tablet', por: r.realizado_por_nombre })
+    if (r.editado_at && !hay('editada')) items.push({ at: r.editado_at, texto: 'Editada (última vez)', por: r.editado_por_nombre })
+    if (r.emitida_at && !log.some(e => e.tipo === 'estado:emitida')) items.push({ at: r.emitida_at, texto: 'Emitida en el IHTT' + (r.revision_ihtt ? ' · ' + r.revision_ihtt : '') + (r.constancia_num ? ' · constancia ' + r.constancia_num : ''), por: r.bot_pc ? `Bot (${r.bot_pc})` : 'Bot' })
+    if (r.pdf_visto_at && !hay('visto') && r.pdf_visto_por_nombre && r.pdf_visto_por_nombre[0] !== '(') items.push({ at: r.pdf_visto_at, texto: 'Abrió el comprobante', por: r.pdf_visto_por_nombre })
+    if (r.constancia_pedida_at && !log.some(e => e.texto.startsWith('Constancia pedida'))) items.push({ at: r.constancia_pedida_at, texto: 'Constancia pedida al bot', por: r.constancia_pedida_por_nombre })
+    items.sort((a, b) => new Date(a.at) - new Date(b.at))
+    caja.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px">
+        <div><b class="ef-big" style="font-size:18px">${esc(r.placa)}</b> <span class="ef-badge ef-b-${esc(r.estado)}">${esc(LBL[r.estado] || r.estado)}</span><br>
+          <small style="color:var(--text3)">${esc(r.formulario || '')}${r.revision_ihtt ? ' · ' + esc(r.revision_ihtt) : ''}</small></div>
+        <button class="btn btn-ghost" data-act="cerrar-hist" style="padding:6px 12px">✕</button></div>
+      ${items.map(e => `<div style="display:flex;gap:10px;padding:8px 0;border-top:1px solid var(--border)">
+        <small style="color:var(--text3);white-space:nowrap;min-width:104px">${fechaCorta(e.at)}</small>
+        <div style="font-size:13px">${esc(e.texto)}${e.por ? `<br><small style="color:var(--text3)">${esc(e.por)}</small>` : ''}</div></div>`).join('')}
+      ${r.estado === 'error' && r.error_msg && !log.length ? `<div class="ef-err" style="margin-top:6px">${esc(r.error_msg)}</div>` : ''}
+      ${r.reemplazada_por_ihtt && !log.some(e => e.tipo === 'estado:anulada') ? `<div style="color:var(--text3);font-size:12px;margin-top:6px">Reemplazada por ${esc(r.reemplazada_por_ihtt)}</div>` : ''}
+      ${ev.error || !log.length ? `<div style="color:var(--text3);font-size:11px;margin-top:10px">Fechas tomadas de la ficha: lo de antes del historial detallado no tiene cada paso.</div>` : ''}`
+  }
+  function cerrarHist () { const m = $('ef-modal-hist'); if (m) m.remove() }
 
   // ── FORMULARIO ─────────────────────────────────────────────────────────────
   const campo = (path, lbl, req, extra = '') => {
@@ -1159,6 +1202,13 @@
     try {
       for (const item of await colaTodo()) {
         try {
+          // La base solo acepta una revisión nueva de quien la llenó: si en este aparato
+          // entró otra persona, se espera a que vuelva a entrar quien la hizo.
+          if (item.modo !== 'editar' && YO && item.row.realizado_por && item.row.realizado_por !== YO.id) {
+            const m = `La llenó ${item.row.realizado_por_nombre || 'otra persona'}: entrá con su usuario en este aparato para enviarla.`
+            if (item.error !== m) { item.error = m; await colaPut(item.row.id, item) }
+            continue
+          }
           for (const [id, blob] of Object.entries(item.fotos)) {
             const up = await sb().storage.from(BUCKET).upload(item.row.fotos[id], blob, { contentType: 'image/jpeg', upsert: false })
             // Ya estaba subida de un intento anterior: está bien, seguimos.
@@ -1186,7 +1236,9 @@
           const m = e.message || String(e)
           item.error = navigator.onLine === false || /failed to fetch|networkerror|load failed|network request failed/i.test(m)
             ? 'Se cortó la conexión al enviar. Está guardada en este aparato y se reintenta sola.'
-            : m
+            : /row-level security|jwt|not authenticated/i.test(m)
+              ? `CONTAMAX no la aceptó con el usuario que está abierto. Que entre ${item.row.realizado_por_nombre || 'quien la llenó'} en este aparato para enviarla; mientras tanto queda guardada aquí.`
+              : m
           await colaPut(item.row.id, item)
         }
       }
@@ -1254,6 +1306,8 @@
       if (R && R.placa && !confirm(`Tenés sin terminar la revisión de ${R.placa}. Si empezás otra, esa se pierde (guardala antes como borrador). ¿Seguir?`)) return
       R = nuevaRevision(); FOTOS = {}; VISTA = 'form'; renderForm(); return }
     if (act === 'reintentar') { procesarCola(); return }
+    if (act === 'historial') { verHistorial(el.dataset.id); return }
+    if (act === 'cerrar-hist') { if (ev.target === el || el.tagName === 'BUTTON') cerrarHist(); return }
     if (act === 'constancia-pedir') {
       const ftt = el.dataset.ftt ? ` (${el.dataset.ftt})` : ''
       if (!confirm(`¿Pedir la constancia de repotenciación de ${el.dataset.placa}${ftt}?\n\nEl bot la llena en el portal (Constancias → Nueva Constancia) con los datos de esta revisión y espera que alguien le dé Guardar.`)) return
