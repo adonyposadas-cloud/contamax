@@ -487,7 +487,7 @@
   // Constancias pedidas aparte (botón "Pedir constancia"). CONS_OK = ya se corrió el SQL.
   const COLS_CP = ', constancia_pedida, constancia_pedida_at, constancia_pedida_por_nombre, constancia_error'
   let CONS_OK = false, CONS_PED = {}
-  const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, pdf_comprobante, pdf_constancia, constancia_num, emitida_at, created_at, updated_at, bot_pc, pdf_visto_at, pdf_visto_por_nombre, constancia'
+  const COLS = 'id, placa, formulario, resultado, estado, revision_ihtt, error_msg, realizado_por_nombre, editado_por_nombre, reemplaza_ihtt, reemplazada_por_ihtt, pdf_comprobante, pdf_constancia, constancia_num, emitida_at, created_at, updated_at, bot_pc, pdf_visto_at, pdf_visto_por_nombre, constancia, propietario_nombre, impresiones, impreso_at, impreso_por_nombre, impreso_cliente'
   let NREC = 0   // para que una búsqueda vieja no pise a una nueva
   async function cargarRecientes () {
     const box = $('ef-recientes'); if (!box) return
@@ -668,6 +668,8 @@
       </div></div>`
   }
 
+  const datosImp = r => `data-rev="${esc(r.id)}" data-placa="${esc(r.placa)}" data-cli="${esc(r.impreso_cliente || r.propietario_nombre || '')}"`
+
   function tarjeta (r) {
     // Emitida y nadie abrió el comprobante todavía: dorada, para que la entreguen.
     const sinVer = r.estado === 'emitida' && r.pdf_comprobante && !r.pdf_visto_at
@@ -684,15 +686,16 @@
         ${r._pos ? `<span class="ef-badge" style="background:var(--gold-soft);color:var(--gold);margin-right:6px">${r._pos}º</span>` : ''}<b class="ef-big" style="font-size:17px">${esc(r.placa)}</b> <small style="color:var(--text3)">${esc(r.resultado)}</small><br>
         <small style="color:var(--text3)">${esc(r.formulario)} · ${esc(r.realizado_por_nombre || '')} · ${r.emitida_at && ['emitida', 'anulada'].includes(r.estado) ? 'emitida ' + fechaCorta(r.emitida_at) : fechaCorta(r.created_at)}</small>
         ${r.revision_ihtt ? `<div style="font-family:var(--mono);font-size:13px;margin-top:3px">${esc(r.revision_ihtt)}</div>` : ''}
-        ${sinVer ? `<div class="ef-sinver-aviso">● Nadie ha visto el comprobante: abrilo y entregalo</div>` : ''}
-        ${r.estado === 'emitida' && r.pdf_visto_at && r.pdf_visto_por_nombre && r.pdf_visto_por_nombre[0] !== '(' ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">👁 Visto por ${esc(r.pdf_visto_por_nombre)} · ${fechaCorta(r.pdf_visto_at)}</div>` : ''}
+        ${sinVer ? `<div class="ef-sinver-aviso">● Nadie lo ha impreso: tocá Comprobante, anotá el cliente e imprimilo</div>` : ''}
+        ${r.impresiones > 0 ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">🖨 Impreso${r.impresiones > 1 ? ' ' + r.impresiones + ' veces' : ''} · ${r.impresiones > 1 ? 'último ' : ''}para ${esc(r.impreso_cliente || '')} · ${esc(r.impreso_por_nombre || '')} · ${fechaCorta(r.impreso_at)}</div>` : ''}
+        ${!(r.impresiones > 0) && r.estado === 'emitida' && r.pdf_visto_at && r.pdf_visto_por_nombre && r.pdf_visto_por_nombre[0] !== '(' ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">👁 Visto por ${esc(r.pdf_visto_por_nombre)} · ${fechaCorta(r.pdf_visto_at)}</div>` : ''}
         ${r.estado === 'error' && r.error_msg ? `<div class="ef-err">${esc(r.error_msg)}</div>` : ''}
         ${r.reemplaza_ihtt ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">🔁 Corrige a ${esc(r.reemplaza_ihtt)}</div>` : ''}
         ${r.reemplazada_por_ihtt ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">Reemplazada por ${esc(r.reemplazada_por_ihtt)}</div>` : ''}
         ${r.editado_por_nombre ? `<div style="color:var(--text3);font-size:12px;margin-top:2px">✏️ Editada por ${esc(r.editado_por_nombre)}</div>` : ''}
         ${r.pdf_comprobante || r.pdf_constancia ? `<div class="ef-pdf">
-          ${r.pdf_comprobante ? `<button class="btn ${sinVer ? 'btn-gold' : 'btn-ghost'}" data-act="pdf" data-path="${esc(r.pdf_comprobante)}" ${sinVer ? `data-visto="${esc(r.id)}"` : ''}>📄 Comprobante</button>` : ''}
-          ${r.pdf_constancia ? `<button class="btn btn-ghost" data-act="pdf" data-path="${esc(r.pdf_constancia)}">📄 Constancia${r.constancia_num ? ' ' + esc(r.constancia_num) : ''}</button>` : ''}
+          ${r.pdf_comprobante ? `<button class="btn ${sinVer ? 'btn-gold' : 'btn-ghost'}" data-act="imprimir" data-doc="comprobante" ${datosImp(r)} data-path="${esc(r.pdf_comprobante)}">📄 Comprobante</button>` : ''}
+          ${r.pdf_constancia ? `<button class="btn btn-ghost" data-act="imprimir" data-doc="constancia" ${datosImp(r)} data-path="${esc(r.pdf_constancia)}">📄 Constancia${r.constancia_num ? ' ' + esc(r.constancia_num) : ''}</button>` : ''}
         </div>` : ''}
         ${cp.constancia_pedida === 'pedida' ? `<div style="color:var(--purple-fg);font-size:12px;margin-top:4px">📄 Constancia pedida al bot${cp.constancia_pedida_por_nombre ? ' por ' + esc(cp.constancia_pedida_por_nombre) : ''}${cp.constancia_pedida_at ? ' · ' + fechaCorta(cp.constancia_pedida_at) : ''}: la llena la próxima vez que corra.</div>` : ''}
         ${cp.constancia_pedida === 'en_portal' ? `<div style="color:var(--purple-fg);font-size:12px;margin-top:4px">📄 El bot está llenando la constancia en el portal${cp.bot_pc ? ' (' + esc(cp.bot_pc) + ')' : ''}…</div>` : ''}
@@ -747,6 +750,30 @@
       ${ev.error || !log.length ? `<div style="color:var(--text3);font-size:11px;margin-top:10px">Fechas tomadas de la ficha: lo de antes del historial detallado no tiene cada paso.</div>` : ''}`
   }
   function cerrarHist () { const m = $('ef-modal-hist'); if (m) m.remove() }
+
+  // ── IMPRIMIR: el PDF se abre solo desde aquí, diciendo para qué cliente es.
+  //    Queda en el historial (quién, cuándo, cliente) y en la ficha.
+  function pedirCliente (b) {
+    cerrarImp()
+    const doc = b.dataset.doc === 'constancia' ? 'Constancia' : 'Comprobante'
+    const m = document.createElement('div')
+    m.id = 'ef-modal-imp'
+    m.setAttribute('data-act', 'cerrar-imp')
+    m.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:14px'
+    m.innerHTML = `<div class="ef-card" style="width:100%;max-width:440px;margin:0">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px">
+        <div><b>🖨 ${doc} de <span class="ef-big">${esc(b.dataset.placa)}</span></b><br>
+          <small style="color:var(--text3)">¿Para qué cliente es? Queda anotado en el historial.</small></div>
+        <button class="btn btn-ghost" data-act="cerrar-imp" style="padding:6px 12px">✕</button></div>
+      <div class="ef-f"><label class="req">Cliente</label>
+        <input class="ef-in" id="ef-imp-cli" value="${esc(b.dataset.cli || '')}" maxlength="120" autocomplete="off" placeholder="Nombre de quien lo recibe"></div>
+      <button class="btn btn-gold" data-act="imp-ok" data-rev="${esc(b.dataset.rev)}" data-doc="${esc(b.dataset.doc)}" data-path="${esc(b.dataset.path)}" style="width:100%;margin-top:10px;padding:12px">📄 Abrir para imprimir</button></div>`
+    $('view-ef-ihtt').appendChild(m)
+    const inp = $('ef-imp-cli')
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); m.querySelector('[data-act="imp-ok"]').click() } })
+    inp.focus(); inp.select()
+  }
+  function cerrarImp () { const m = $('ef-modal-imp'); if (m) m.remove() }
 
   // ── FORMULARIO ─────────────────────────────────────────────────────────────
   const campo = (path, lbl, req, extra = '') => {
@@ -1278,6 +1305,32 @@
       PAG = Math.max(0, Number(el.dataset.p) || 0)
       await cargarRecientes()
       const h = $('ef-h-rec'); if (h) h.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
+    if (act === 'imprimir') { pedirCliente(el); return }
+    if (act === 'cerrar-imp') { if (ev.target === el || el.tagName === 'BUTTON') cerrarImp(); return }
+    if (act === 'imp-ok') {
+      const inp = $('ef-imp-cli'), cli = ((inp && inp.value) || '').trim()
+      if (cli.length < 3) { toast('Escribí el nombre del cliente', 'error'); if (inp) inp.focus(); return }
+      if (el.disabled) return
+      // La ventana se abre YA (en el toque): después del await el aparato la bloquea.
+      const w = window.open('', '_blank')
+      if (w) w.document.write('<p style="font-family:sans-serif;padding:20px">Abriendo PDF…</p>')
+      el.disabled = true; el.textContent = 'Abriendo…'
+      const [reg, url] = await Promise.all([
+        sb().rpc('ef_registrar_impresion', { p_id: el.dataset.rev, p_doc: el.dataset.doc, p_cliente: cli }),
+        sb().storage.from(BUCKET_PDF).createSignedUrl(el.dataset.path, 600)
+      ])
+      const err = reg.error || url.error || (!url.data && { message: 'sin enlace' })
+      if (err) {
+        if (w) w.close()
+        el.disabled = false; el.textContent = '📄 Abrir para imprimir'
+        toast('No se pudo abrir: ' + err.message, 'error'); return
+      }
+      cerrarImp()
+      if (w) w.location.href = url.data.signedUrl
+      else location.href = url.data.signedUrl
+      if (VISTA === 'lista') refrescarSecciones()
       return
     }
     if (act === 'pdf') {

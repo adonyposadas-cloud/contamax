@@ -771,3 +771,37 @@ begin
   return new;
 end $$;
 commit;
+
+-- 18) IMPRESIONES. El comprobante y la constancia se abren desde CONTAMAX
+--     pidiendo para qué cliente son: queda anotado quién, cuándo y para quién
+--     (historial y ficha). El bot ya no deja el PDF abierto ni copia en la PC.
+begin;
+alter table public.ef_revisiones add column if not exists impresiones int not null default 0;
+alter table public.ef_revisiones add column if not exists impreso_at timestamptz;
+alter table public.ef_revisiones add column if not exists impreso_por_nombre text;
+alter table public.ef_revisiones add column if not exists impreso_cliente text;
+
+create or replace function public.ef_registrar_impresion(p_id uuid, p_doc text, p_cliente text) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  v_nombre text;
+  v_cli text := left(trim(coalesce(p_cliente, '')), 120);
+  v_comp boolean := coalesce(p_doc, '') <> 'constancia';
+begin
+  if not ef_puede() then raise exception 'Sin permiso para estados físicos'; end if;
+  if length(v_cli) < 3 then raise exception 'Escribí el nombre del cliente'; end if;
+  select nombre into v_nombre from usuarios where auth_user_id = auth.uid();
+  update ef_revisiones
+     set impresiones = impresiones + 1, impreso_at = now(), impreso_por_nombre = v_nombre, impreso_cliente = v_cli,
+         pdf_visto_por_nombre = case when v_comp and pdf_visto_at is null then v_nombre else pdf_visto_por_nombre end,
+         pdf_visto_at = case when v_comp and pdf_visto_at is null then now() else pdf_visto_at end
+   where id = p_id;
+  if not found then raise exception 'No existe esa revisión'; end if;
+  -- El disparador anota "Abrió el comprobante"; esta línea ya lo dice con el cliente.
+  delete from ef_eventos where revision_id = p_id and tipo = 'visto' and at = now();
+  insert into ef_eventos (revision_id, tipo, texto, por) values (p_id, 'impreso',
+    'Abrió ' || case when v_comp then 'el comprobante' else 'la constancia' end || ' para imprimir · cliente: ' || v_cli, v_nombre);
+end $$;
+revoke all on function public.ef_registrar_impresion(uuid, text, text) from public, anon;
+grant execute on function public.ef_registrar_impresion(uuid, text, text) to authenticated;
+commit;
