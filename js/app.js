@@ -2566,7 +2566,7 @@ async function _fetchAllPag(buildQuery, pageSize = 1000) {
 
 async function loadPartidas() {
   const tbody = document.getElementById('tbody-partidas')
-  tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:30px"><div class="spinner"></div></td></tr>'
+  tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:30px"><div class="spinner"></div></td></tr>'
   let data
   try {
     data = await _fetchAllPag(() => {
@@ -2586,11 +2586,11 @@ async function loadPartidas() {
       return q
     })
   } catch (error) {
-    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:30px;color:var(--red)">${error.message}</td></tr>`; return
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--red)">${error.message}</td></tr>`; return
   }
   allPartidas = data || []
   if (!allPartidas.length) {
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:40px;color:var(--text3)">No hay partidas registradas. Crea la primera.</td></tr>'
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:var(--text3)">No hay partidas registradas. Crea la primera.</td></tr>'
     document.getElementById('sp-total').textContent = '0'
     document.getElementById('sp-borrador').textContent = '0'
     document.getElementById('sp-aprobadas').textContent = '0'
@@ -2741,7 +2741,7 @@ function _renderPaginaPartidas() {
   const data = _partidasFiltradas
   const esSuper = currentProfile?.rol === 'super_admin'
   if (!data?.length) {
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:40px;color:var(--text3)">No hay partidas con estos filtros</td></tr>'
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:var(--text3)">No hay partidas con estos filtros</td></tr>'
     if (countEl) countEl.textContent = '0 resultados'
     if (pagEl) pagEl.innerHTML = ''
     return
@@ -2760,6 +2760,7 @@ function _renderPaginaPartidas() {
     <tr style="cursor:pointer" onclick="verPartida('${p.id}')">
       <td class="mono" style="color:var(--gold)">${p.numero_partida || '—'}</td>
       <td class="mono" style="color:var(--text3)">${new Date(p.fecha_partida + 'T12:00:00').toLocaleDateString('es-HN')}</td>
+      <td class="mono" style="color:var(--text2);white-space:nowrap" title="${escAttr(p.numero_documento || '')}">${p.numero_documento ? escAttr(p.numero_documento) : '<span style="color:var(--text3)">—</span>'}</td>
       <td style="color:var(--text);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${p.es_sensible ? '<span title="Partida sensible — solo super admin" style="margin-right:5px">🔒</span>' : ''}${p.descripcion}</td>
       <td><span class="badge badge-blue" style="font-size:10px">${getOrigenLabel(p.tipo_origen)}</span></td>
       <td class="mono" style="font-weight:500">L. ${parseFloat(p.total).toLocaleString('es-HN',{minimumFractionDigits:2})}</td>

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v248-ef-cliente-boleta'
+const CACHE_NAME = 'contamax-v249-partidas-num-doc'
 
 self.addEventListener('install', e => {
   self.skipWaiting()
