@@ -668,7 +668,7 @@
       </div></div>`
   }
 
-  const datosImp = r => `data-rev="${esc(r.id)}" data-placa="${esc(r.placa)}" data-cli="${esc(r.impreso_cliente || r.propietario_nombre || '')}"`
+  const datosImp = r => `data-rev="${esc(r.id)}" data-placa="${esc(r.placa)}"`
 
   function tarjeta (r) {
     // Emitida y nadie abrió el comprobante todavía: dorada, para que la entreguen.
@@ -763,10 +763,10 @@
     m.innerHTML = `<div class="ef-card" style="width:100%;max-width:440px;margin:0">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px">
         <div><b>🖨 ${doc} de <span class="ef-big">${esc(b.dataset.placa)}</span></b><br>
-          <small style="color:var(--text3)">¿Para qué cliente es? Queda anotado en el historial.</small></div>
+          <small style="color:var(--text3)">¿Quién se lo lleva? Si es el cliente que está en pista, poné &quot;Cliente en pista&quot;. Queda anotado en el historial.</small></div>
         <button class="btn btn-ghost" data-act="cerrar-imp" style="padding:6px 12px">✕</button></div>
-      <div class="ef-f"><label class="req">Cliente</label>
-        <input class="ef-in" id="ef-imp-cli" value="${esc(b.dataset.cli || '')}" maxlength="120" autocomplete="off" placeholder="Nombre de quien lo recibe"></div>
+      <div class="ef-f"><label class="req">Quién se lo lleva</label>
+        <input class="ef-in" id="ef-imp-cli" value="" maxlength="120" autocomplete="off" placeholder="Ejemplo: Abogado Santos"></div>
       <button class="btn btn-gold" data-act="imp-ok" data-rev="${esc(b.dataset.rev)}" data-doc="${esc(b.dataset.doc)}" data-path="${esc(b.dataset.path)}" style="width:100%;margin-top:10px;padding:12px">📄 Abrir para imprimir</button></div>`
     $('view-ef-ihtt').appendChild(m)
     const inp = $('ef-imp-cli')
@@ -1311,7 +1311,7 @@
     if (act === 'cerrar-imp') { if (ev.target === el || el.tagName === 'BUTTON') cerrarImp(); return }
     if (act === 'imp-ok') {
       const inp = $('ef-imp-cli'), cli = ((inp && inp.value) || '').trim()
-      if (cli.length < 3) { toast('Escribí el nombre del cliente', 'error'); if (inp) inp.focus(); return }
+      if (cli.length < 3) { toast('Escribí quién se lo lleva', 'error'); if (inp) inp.focus(); return }
       if (el.disabled) return
       // La ventana se abre YA (en el toque): después del await el aparato la bloquea.
       const w = window.open('', '_blank')
