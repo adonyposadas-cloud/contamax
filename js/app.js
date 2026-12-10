@@ -1679,15 +1679,32 @@ let pendientesPartidaMap = {}   // factura.id -> { nums:[numero_partida,...], an
 async function loadPendientes() {
   const container = document.getElementById('lista-pendientes')
   container.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text3)"><div class="spinner"></div></div>'
-  let query = sb.from('facturas_compras')
-    .select('*, centro_costo:centros_costo(nombre), proveedor:proveedores(nombre), registrado:usuarios!registrado_por(nombre)')
-    .order('created_at', { ascending: false })
-    .limit(500)
-  if (currentProfile.rol === 'compras') {
-    query = query.eq('registrado_por', currentProfile.id)
+  // Antes era un solo select de las 500 más recientes: una factura pendiente más
+  // vieja que eso desaparecía de la lista aunque nadie le hubiera hecho partida
+  // (JAAR 35900 y 35912, de noviembre, el 9/12/2026). Ahora: TODAS las que esperan
+  // algo (sin procesar, o procesadas sin documento recibido) + las 500 más recientes.
+  const SEL_PEND = '*, centro_costo:centros_costo(nombre), proveedor:proveedores(nombre), registrado:usuarios!registrado_por(nombre)'
+  const soloMias = q => currentProfile.rol === 'compras' ? q.eq('registrado_por', currentProfile.id) : q
+  let data
+  try {
+    const [abiertas, recientes] = await Promise.all([
+      _fetchAllPag(() => soloMias(sb.from('facturas_compras').select(SEL_PEND)
+        .or('estado.neq.procesada,recibida.eq.false')
+        .order('created_at', { ascending: false }).order('id', { ascending: false }))),
+      (async () => {
+        const { data: d, error: e } = await soloMias(sb.from('facturas_compras').select(SEL_PEND)
+          .order('created_at', { ascending: false }).limit(500))
+        if (e) throw e
+        return d || []
+      })()
+    ])
+    const vistos = new Set()
+    data = [...abiertas, ...recientes]
+      .filter(f => !vistos.has(f.id) && vistos.add(f.id))
+      .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+  } catch (error) {
+    container.innerHTML = `<div class="empty-state"><div class="empty-icon">⚠️</div><div class="empty-text">${error.message}</div></div>`; return
   }
-  const { data, error } = await query
-  if (error) { container.innerHTML = `<div class="empty-state"><div class="empty-icon">⚠️</div><div class="empty-text">${error.message}</div></div>`; return }
   pendientesData = data || []
   llenarUsuariosPendientes()
   // Quién recibió el documento: se busca aparte (por id) para no depender de una relación en la consulta
