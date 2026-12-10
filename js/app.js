@@ -1706,6 +1706,17 @@ async function loadPendientes() {
     container.innerHTML = `<div class="empty-state"><div class="empty-icon">⚠️</div><div class="empty-text">${error.message}</div></div>`; return
   }
   pendientesData = data || []
+  _pendBuscadoEnBase = new Set()
+  // Rango por defecto: el último mes (mismo día del mes pasado → hoy).
+  // Solo la primera vez: si ya eligieron fechas o las quitaron con ✕, se respeta.
+  const elDesde = document.getElementById('pend-desde'), elHasta = document.getElementById('pend-hasta')
+  if (elDesde && elHasta && !elDesde.dataset.ini) {
+    elDesde.dataset.ini = '1'
+    const loc = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    const hoy = new Date(), atras = new Date(hoy.getFullYear(), hoy.getMonth() - 1, hoy.getDate())
+    if (atras.getDate() !== hoy.getDate()) atras.setDate(0)   // 31/03 → 28/02, no 03/03
+    if (!elDesde.value && !elHasta.value) { elDesde.value = loc(atras); elHasta.value = loc(hoy) }
+  }
   llenarUsuariosPendientes()
   // Quién recibió el documento: se busca aparte (por id) para no depender de una relación en la consulta
   try {
@@ -1791,10 +1802,67 @@ function llenarUsuariosPendientes() {
   if ([...sel.options].some(o => o.value === previo)) sel.value = previo
 }
 
+// La lista trae todo lo abierto + las 500 más recientes. Una factura procesada más
+// vieja (ALLAS 0013198, de agosto) no estaba cargada y el buscador no la hallaba.
+// Al escribir 3+ caracteres se pregunta también a la base y lo que llegue se suma.
+let _pendBuscadoEnBase = new Set()
+let _pendBuscarTimer = null
+const _PEND_SEL = '*, centro_costo:centros_costo(nombre), proveedor:proveedores(nombre), registrado:usuarios!registrado_por(nombre)'
+
+// Trae de la base lo que pida build() y lo suma a la lista (una vez por clave).
+function _pendTraerDeBase (clave, build) {
+  if (_pendBuscadoEnBase.has(clave)) return
+  clearTimeout(_pendBuscarTimer)
+  _pendBuscarTimer = setTimeout(async () => {
+    _pendBuscadoEnBase.add(clave)
+    try {
+      const mio = q => currentProfile.rol === 'compras' ? q.eq('registrado_por', currentProfile.id) : q
+      const data = await _fetchAllPag(() => mio(build(sb.from('facturas_compras').select(_PEND_SEL))).order('created_at', { ascending: false }).order('id', { ascending: false }))
+      const ya = new Set(pendientesData.map(f => f.id))
+      const nuevas = (data || []).filter(f => !ya.has(f.id))
+      if (!nuevas.length) return
+      // Partida ligada de las que llegan (las viejas sin vínculo quedan sin número)
+      const ids = [...new Set(nuevas.map(f => f.partida_id).filter(Boolean))]
+      for (let i = 0; i < ids.length; i += 200) {
+        const { data: ps } = await sb.from('partidas_contables').select('id, numero_partida, estado, total, numero_documento').in('id', ids.slice(i, i + 200))
+        const porId = Object.fromEntries((ps || []).map(p => [p.id, p]))
+        nuevas.forEach(f => {
+          const p = f.partida_id ? porId[f.partida_id] : null
+          if (p?.numero_partida) pendientesPartidaMap[f.id] = { nums: [p.numero_partida], ids: [p.id], total: p.total, anulada: p.estado === 'anulada', dudoso: false, doc: p.numero_documento }
+        })
+      }
+      const rids = [...new Set(nuevas.map(f => f.recibida_por).filter(Boolean))]
+      if (rids.length) {
+        const { data: us } = await sb.from('usuarios').select('id, nombre').in('id', rids)
+        const nom = Object.fromEntries((us || []).map(u => [u.id, u.nombre]))
+        nuevas.forEach(f => { if (f.recibida_por) f._recibidaNombre = nom[f.recibida_por] || '' })
+      }
+      pendientesData = pendientesData.concat(nuevas)
+        .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+      filtrarPendientes()
+    } catch (e) { _pendBuscadoEnBase.delete(clave); console.error('[pendientes base]', e) }
+  }, 400)
+}
+
+// La lista trae todo lo abierto + las 500 más recientes. Una factura procesada más
+// vieja (ALLAS 0013198, de agosto) no estaba cargada y el buscador no la hallaba.
+// Al escribir 3+ caracteres se pregunta también a la base.
+function _pendBuscarEnBase (texto) {
+  const t = String(texto || '').trim()
+  if (t.length < 3) return
+  const pat = '%' + t.replace(/[%_,()]/g, ' ').trim() + '%'
+  _pendTraerDeBase('txt:' + t, q => q.or(`numero_factura.ilike.${pat},observaciones.ilike.${pat},descripcion_compra.ilike.${pat}`).limit(300))
+}
+
+// Fecha de la factura (si no tiene, la del registro)
+const _pendFecha = f => String(f.fecha_factura || f.created_at || '').slice(0, 10)
+
 window.filtrarPendientes = () => {
   const buscar = (document.getElementById('pend-buscar')?.value || '').toLowerCase().trim()
   const estadoFiltro = document.getElementById('pend-estado')?.value || 'todos'
   const usuarioFiltro = document.getElementById('pend-usuario')?.value || ''
+  const fDesde = document.getElementById('pend-desde')?.value || ''
+  const fHasta = document.getElementById('pend-hasta')?.value || ''
   const container = document.getElementById('lista-pendientes')
 
   let filtered = pendientesData
@@ -1814,9 +1882,19 @@ window.filtrarPendientes = () => {
       (f.centro_costo?.nombre || '').toLowerCase().includes(buscar) ||
       (pendientesPartidaMap[f.id]?.doc || '').toLowerCase().includes(buscar)
     )
+    _pendBuscarEnBase(buscar)
+  }
+  if (fDesde || fHasta) {
+    filtered = filtered.filter(f => { const d = _pendFecha(f); return (!fDesde || d >= fDesde) && (!fHasta || d <= fHasta) })
+    // Las procesadas viejas de ese rango no vienen cargadas: se piden a la base
+    _pendTraerDeBase('fecha:' + fDesde + '|' + fHasta, q => {
+      if (fDesde) q = q.gte('fecha_factura', fDesde)
+      if (fHasta) q = q.lte('fecha_factura', fHasta)
+      return q
+    })
   }
 
-  const pendPartida = pendientesData.filter(f => f.estado === 'pendiente').length
+  const pendPartida =pendientesData.filter(f => f.estado === 'pendiente').length
   const pendDocumento = pendientesData.filter(esPendDocumento).length
   const totalPend = pendPartida + pendDocumento
   const badge = document.getElementById('badge-pendientes')

@@ -616,8 +616,8 @@
           </div>
           <button class="btn btn-gold" id="btn-nueva-factura-pend" onclick="showView('compras','Registrar compras')">+ Nueva factura</button>
         </div>
-        <div style="display:flex;gap:10px;margin-bottom:16px;align-items:center">
-          <input type="text" id="pend-buscar" placeholder="Buscar por factura, proveedor u observaciones..." oninput="filtrarPendientes()" style="flex:1;background:var(--bg3);border:0.5px solid var(--border);border-radius:var(--radius);padding:10px 14px;color:var(--text);font-family:var(--font);font-size:13px;outline:none">
+        <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px;align-items:center">
+          <input type="text" id="pend-buscar" placeholder="Buscar por factura, proveedor u observaciones..." oninput="filtrarPendientes()" style="flex:1;min-width:220px;background:var(--bg3);border:0.5px solid var(--border);border-radius:var(--radius);padding:10px 14px;color:var(--text);font-family:var(--font);font-size:13px;outline:none">
           <select id="pend-usuario" onchange="filtrarPendientes()" title="Quién la subió" style="background:var(--bg3);border:0.5px solid var(--border);border-radius:var(--radius);padding:10px 14px;color:var(--text);font-family:var(--font);font-size:13px;outline:none;width:200px">
             <option value="">Todos los usuarios</option>
           </select>
@@ -627,6 +627,9 @@
             <option value="pend_documento">Pendiente documento</option>
             <option value="procesada">Procesadas / Recibidas</option>
           </select>
+          <input type="date" id="pend-desde" onchange="filtrarPendientes()" title="Fecha de la factura: desde" style="background:var(--bg3);border:0.5px solid var(--border);border-radius:var(--radius);padding:8px 10px;color:var(--text);font-family:var(--font);font-size:13px;outline:none;width:150px">
+          <input type="date" id="pend-hasta" onchange="filtrarPendientes()" title="Fecha de la factura: hasta" style="background:var(--bg3);border:0.5px solid var(--border);border-radius:var(--radius);padding:8px 10px;color:var(--text);font-family:var(--font);font-size:13px;outline:none;width:150px">
+          <button class="btn btn-ghost" onclick="['pend-desde','pend-hasta'].forEach(id=>document.getElementById(id).value='');filtrarPendientes()" title="Quitar las fechas" style="padding:8px 10px;font-size:12px">✕ Fechas</button>
         </div>
         <div id="lista-pendientes">
           <div style="text-align:center;padding:40px;color:var(--text3)"><div class="spinner"></div></div>
@@ -4005,7 +4008,7 @@
 </div>
 
 <script src="js/foco.js?v=20261127a"></script>
-<script type="module" src="js/app.js?v=20261209b"></script>
+<script type="module" src="js/app.js?v=20261210c"></script>
 <script type="module" src="js/reportes.js?v=20261204a"></script>
 <script defer src="js/concilia_puente.js?v=20261205a"></script>
 <script defer src="js/gastos_huerfanos.js?v=20261127c"></script>

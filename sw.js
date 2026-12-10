@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v252-historial-mes'
+const CACHE_NAME = 'contamax-v255-pendientes-mes'
 
 self.addEventListener('install', e => {
   self.skipWaiting()
