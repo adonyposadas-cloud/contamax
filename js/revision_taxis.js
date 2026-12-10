@@ -2936,6 +2936,27 @@ window.rtxHistSet = (campo, val) => {
   else if (campo === 'hasta') rtxHistHasta = val
 }
 
+// ◀ / ▶ : corre el rango un mes completo, respetando el día (5/10–5/11 → 5/9–5/10).
+// Si el día no existe en el otro mes (31 → noviembre) queda en el último día.
+function rtxHistMoverFecha (iso, meses) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '')
+  if (!m) return iso
+  const y = +m[1], mo = +m[2] - 1 + meses, d = +m[3]
+  const ult = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate()
+  const r = new Date(Date.UTC(y, mo, Math.min(d, ult)))
+  return r.toISOString().slice(0, 10)
+}
+window.rtxHistMoverMes = (meses) => {
+  const de = document.getElementById('rtx-hist-desde'), ha = document.getElementById('rtx-hist-hasta')
+  const desde = (de && de.value) || rtxHistDesde, hasta = (ha && ha.value) || rtxHistHasta
+  if (!desde || !hasta) { if (typeof toast === 'function') toast('Elegí primero las dos fechas', 'error'); return }
+  rtxHistDesde = rtxHistMoverFecha(desde, meses)
+  rtxHistHasta = rtxHistMoverFecha(hasta, meses)
+  if (de) de.value = rtxHistDesde
+  if (ha) ha.value = rtxHistHasta
+  rtxHistBuscar()
+}
+
 window.rtxHistBuscar = async () => {
   const cont = document.getElementById('rtx-hist-result')
   if (cont) cont.innerHTML = '<div class="rtx-hist-info">Buscando…</div>'
@@ -3122,6 +3143,13 @@ function rtxHistRenderShell() {
       <div class="rtx-hist-field">
         <label>Fecha hasta</label>
         <input id="rtx-hist-hasta" type="date" class="rtx-inp" value="${escA(rtxHistHasta)}" onchange="rtxHistSet('hasta', this.value)">
+      </div>
+      <div class="rtx-hist-field rtx-hist-mes">
+        <label>Mes</label>
+        <div style="display:flex;gap:6px">
+          <button class="rtx-b" onclick="rtxHistMoverMes(-1)" title="Retroceder un mes completo (mismas fechas, mes anterior)">◀ Anterior</button>
+          <button class="rtx-b" onclick="rtxHistMoverMes(1)" title="Adelantar un mes completo (mismas fechas, mes siguiente)">Siguiente ▶</button>
+        </div>
       </div>
       <button class="rtx-b ok rtx-hist-go" onclick="rtxHistBuscar()"><svg class=ico aria-hidden=true><use href=#i-search></use></svg> Filtrar</button>
     </div>
