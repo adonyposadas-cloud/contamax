@@ -9401,15 +9401,27 @@ window.procesarImportCompras = async () => {
     // reportes grandes, y el error venía sin revisarse. Si la verificación no
     // se puede hacer, esto tira — importar sin saber qué está repetido es lo
     // que metió 50 facturas de sobra sin que nadie se enterara.
-    const yaExisten = async (tabla, columna, claves) => {
-      const set = new Set()
-      const unicas = [...new Set(claves.filter(Boolean))]
+    // Ni facturas_compras ni la partida guardan el proveedor aparte, y dos proveedores distintos pueden
+    // tener el mismo número (Lubricentro Fénix 000-001-01-00000824 quedaba tachada
+    // porque D-CAR Service ya tenía su 000-001-01-00000824). Por eso se compara
+    // número + total (±1 lempira).
+    const yaExisteConTotal = async (tabla, columna, facturas) => {
+      const porNum = new Map()
+      const unicas = [...new Set(facturas.map(claveFacturaImport).filter(Boolean))]
       for (let i = 0; i < unicas.length; i += 200) {
-        const { data, error } = await sb.from(tabla).select(columna).in(columna, unicas.slice(i, i + 200))
+        const { data, error } = await sb.from(tabla).select(columna + ',total').in(columna, unicas.slice(i, i + 200))
         if (error) throw new Error(`No se pudo verificar duplicados en ${tabla}: ${error.message}`)
-        ;(data || []).forEach(r => { if (r[columna]) set.add(String(r[columna])) })
+        ;(data || []).forEach(r => {
+          const k = String(r[columna] || '')
+          if (!k) return
+          if (!porNum.has(k)) porNum.set(k, [])
+          porNum.get(k).push(+r.total || 0)
+        })
       }
-      return set
+      return f => {
+        const tots = porNum.get(claveFacturaImport(f))
+        return !!tots && tots.some(t => Math.abs(t - (+f.total || 0)) <= 1)
+      }
     }
 
     // Crédito: la compra se vuelve partida, así que el rastro queda en el
@@ -9421,15 +9433,14 @@ window.procesarImportCompras = async () => {
     // Por eso también se busca en facturas_compras, donde cada importación deja la
     // factura con su número ORIGINAL y ese número no se toca al recibirla.
     const credVivas = credito.filter(f => !f.anulada)
-    const clavesCred = credVivas.map(claveFacturaImport)
-    const yaEnPartidas = await yaExisten('partidas_contables', 'numero_documento', clavesCred)
-    const yaEnFactCred = await yaExisten('facturas_compras', 'numero_factura', clavesCred)
-    credVivas.forEach(f => { const k = claveFacturaImport(f); if (k && (yaEnPartidas.has(k) || yaEnFactCred.has(k))) f.duplicada = true })
+    const yaEnPartidas = await yaExisteConTotal('partidas_contables', 'numero_documento', credVivas)
+    const yaEnFactCred = await yaExisteConTotal('facturas_compras', 'numero_factura', credVivas)
+    credVivas.forEach(f => { const k = claveFacturaImport(f); if (k && (yaEnPartidas(f) || yaEnFactCred(f))) f.duplicada = true })
 
     // Contado: la compra queda como factura pendiente, el rastro está ahí.
     const contVivas = contado.filter(f => !f.anulada)
-    const yaEnFacturas = await yaExisten('facturas_compras', 'numero_factura', contVivas.map(claveFacturaImport))
-    contVivas.forEach(f => { const k = claveFacturaImport(f); if (k && yaEnFacturas.has(k)) f.duplicada = true })
+    const yaEnFacturas = await yaExisteConTotal('facturas_compras', 'numero_factura', contVivas)
+    contVivas.forEach(f => { if (claveFacturaImport(f) && yaEnFacturas(f)) f.duplicada = true })
 
     // Anuladas: se buscan aparte y por número + monto (ver _icRevisarAnuladas).
     await _icRevisarAnuladas(credito, contado)
