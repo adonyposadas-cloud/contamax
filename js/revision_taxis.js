@@ -69,6 +69,7 @@ window.initRevisionTaxis = async () => {
   rtxEnsureMobileCss()  // reglas de celular (se inyectan una sola vez)
   rtxHistEnsureTab()    // crea la pestaña "Historial" si no existe
   rtxGpsEnsureTab()     // crea la pestaña "GPS flota" si no existe
+  window.rtxAltasEnsureTab?.()  // pestaña "Altas y bajas" (js/rtx_altas.js)
   rtxAplicarPermisos()  // oculta pestañas según permisos del usuario
   if (!rtxFechaSol) rtxFechaSol = rtxHoy()
   const inp = document.getElementById('rtx-fecha'); if (inp) inp.value = rtxFechaSol
@@ -821,7 +822,7 @@ let rtxDashAuditLoading = false
 const RTX_KM_TRABAJO = 50     // km mínimos para considerar que la unidad "trabajó"
 
 window.rtxTab = (tab) => {
-  const tabs = ['sol', 'dash', 'mot', 'km', 'hist', 'gps']
+  const tabs = ['sol', 'dash', 'mot', 'km', 'hist', 'gps', 'altas']
   tabs.forEach(t => {
     const tb = document.getElementById('rtx-tab-' + t)
     const pn = document.getElementById('rtx-pane-' + t)
@@ -839,6 +840,8 @@ window.rtxTab = (tab) => {
     rtxHistAbrir()
   } else if (tab === 'gps') {
     rtxGpsAbrir()
+  } else if (tab === 'altas') {
+    window.rtxAltasAbrir?.()
   }
 }
 

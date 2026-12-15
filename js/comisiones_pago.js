@@ -565,7 +565,8 @@ function pintarHistorial() {
         <td style="text-align:right;font-family:var(--mono)">${fmt(tot)}</td>
         <td style="font-size:12px">${esc(r0.forma_pago || '')}</td>
         <td style="font-size:12px;color:var(--text3)">${esc(r0.creado_por_nombre || '')}</td>
-        <td onclick="event.stopPropagation()"><button class="btn btn-ghost" style="font-size:11px;padding:3px 8px" onclick="comHistReimprimir('${L.k}')">Reimprimir</button></td>
+        <td onclick="event.stopPropagation()" style="white-space:nowrap"><button class="btn btn-ghost" style="font-size:11px;padding:3px 8px" onclick="comHistCargar('${L.k}')" title="Pone estos montos, período, fecha y forma de pago en la pantalla para armar la partida">Cargar</button>
+          <button class="btn btn-ghost" style="font-size:11px;padding:3px 8px" onclick="comHistReimprimir('${L.k}')">Reimprimir</button></td>
       </tr>${abierto ? `<tr><td colspan="8" style="background:var(--bg3)"><table style="width:100%">
         <thead><tr><th>No.</th><th>Empleado</th><th>Sección</th><th style="text-align:right">Monto</th><th>Detalle</th><th></th></tr></thead>
         <tbody>${rs.map(r => `<tr style="${r.anulado ? 'opacity:.5;text-decoration:line-through' : ''}">
@@ -593,6 +594,36 @@ window.comHistReimprimir = (k) => {
   if (!rs.length) { window.toast?.('No hay recibos vigentes en ese pago', 'info'); return }
   imprimirRecibos(rs.map(r => ({ numero: r.numero, nombre: r.empleado_nombre, identidad: r.identidad, seccion: r.seccion, periodo: r.periodo,
     forma: r.forma_pago, fecha: r.fecha_pago, monto: +r.monto, detalle: r.detalle })), 'COPIA', null, abrirVentana())
+}
+// Cargar un pago del historial en la pantalla (montos, período, fecha y forma)
+// para armar su partida si no se hizo al imprimir. No imprime ni da números.
+window.comHistCargar = (k) => {
+  const rs = histData.filter(r => (r.lote || r.id) === k && !r.anulado && +r.monto > 0).sort((a, b) => a.correlativo - b.correlativo)
+  if (!rs.length) { window.toast?.('No hay recibos vigentes en ese pago', 'info'); return }
+  if (Object.keys(borr.montos).length && !confirm('Se reemplazan los montos que están ahora en pantalla por los de este pago. ¿Seguir?')) return
+  const r0 = rs[0]
+  const ids = new Set(comEmps.map(e => e.id))
+  const fuera = rs.filter(r => !r.empleado_id || !ids.has(r.empleado_id))
+  borr.montos = {}; borr.conceptos = {}
+  rs.filter(r => r.empleado_id && ids.has(r.empleado_id)).forEach(r => {
+    borr.montos[r.empleado_id] = r2((borr.montos[r.empleado_id] || 0) + (+r.monto))
+    if (r.detalle) borr.conceptos[r.empleado_id] = r.detalle
+  })
+  if (r0.desde) borr.desde = r0.desde
+  if (r0.hasta) borr.hasta = r0.hasta
+  borr.periodo = r0.periodo || textoPeriodo(borr.desde, borr.hasta)
+  if (r0.fecha_pago) borr.fecha = r0.fecha_pago
+  if (r0.forma_pago) borr.forma = r0.forma_pago
+  guardarBorrador()
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || '' }
+  set('com-desde', borr.desde); set('com-hasta', borr.hasta); set('com-fecha', borr.fecha); set('com-forma', borr.forma)
+  const lbl = document.getElementById('com-per-txt'); if (lbl) lbl.textContent = borr.periodo ? 'Período: ' + borr.periodo : ''
+  const solo = document.getElementById('com-solo'); if (solo) solo.checked = true
+  const bus = document.getElementById('com-buscar'); if (bus) bus.value = ''
+  pintar()
+  const box = document.getElementById('com-hist'); if (box) box.style.display = 'none'
+  if (fuera.length) alert(`Estos recibos no se cargaron porque el empleado ya no está activo o no está ligado:\n\n${fuera.map(r => `${r.numero} · ${r.empleado_nombre} · L. ${fmt(+r.monto)}`).join('\n')}\n\nAgrégalos a mano en la partida.`)
+  window.toast?.(`Cargado el pago ${rs.length > 1 ? rs[0].numero + ' a ' + rs[rs.length - 1].numero : r0.numero}. Revisa y pulsa "Armar partida". No vuelvas a imprimir.`, 'success')
 }
 window.comHistAnular = async (id) => {
   const r = histData.find(x => x.id === id)
