@@ -1975,7 +1975,7 @@
             <div class="page-sub">Gestión de personal, datos y centros de costo</div>
           </div>
           <div style="display:flex;gap:8px">
-            <button class="btn btn-ghost" onclick="importarEmpleadosExcel()"><svg class=ico aria-hidden=true><use href=#i-download></use></svg> Importar Excel</button>
+            <button class="btn btn-ghost" onclick="descargarEmpleadosExcel()" title="Baja el expediente completo (activos e inactivos) en Excel"><svg class=ico aria-hidden=true><use href=#i-download></use></svg> Descargar Excel</button>
             <button class="btn btn-gold" onclick="openModalEmpleado()">+ Nuevo empleado</button>
           </div>
         </div>
@@ -2644,7 +2644,20 @@
             <div class="fld"><label>Centro de costo</label><input type="text" id="emp-centro" placeholder="610101-001"></div>
             <div class="fld"><label>Sueldo mensual (L.)</label><input type="number" id="emp-sueldo" step="0.01"></div>
             <div class="fld"><label>Fecha de ingreso</label><input type="date" id="emp-fecha-ingreso"></div>
-            <div class="fld"><label>Edad</label><input type="number" id="emp-edad"></div>
+            <div class="fld">
+              <label>Fecha de nacimiento <span id="emp-edad-calc" style="color:var(--gold);text-transform:none;letter-spacing:0;font-weight:600"></span></label>
+              <input type="date" id="emp-fecha-nac" oninput="window.empMostrarEdad()">
+            </div>
+            <div class="fld"><label>Nombre de pila</label><input type="text" id="emp-nombre-pila" placeholder="Como le dicen, ej. Fabricio"></div>
+            <div class="fld"><label>Celular (WhatsApp)</label><input type="tel" id="emp-celular" placeholder="9999-9999"></div>
+            <div class="fld">
+              <label>Felicitar cumpleaños</label>
+              <select id="emp-felicitar">
+                <option value="grupo">En el grupo</option>
+                <option value="privado">En privado</option>
+                <option value="no">No felicitar</option>
+              </select>
+            </div>
             <div class="fld"><label>Cuenta bancaria</label><input type="text" id="emp-cta-banco"></div>
             <div class="fld">
               <label>Banco</label>
@@ -4025,7 +4038,7 @@
 <script defer src="js/timers_taxis.js?v=20261202a"></script>
 <script defer src="js/cierre_diario.js?v=20261126a"></script>
 <script defer src="js/vencimientos.js?v=20260921t"></script>
-<script defer src="js/rrhh.js?v=20261126a"></script>
+<script defer src="js/rrhh.js?v=20261215a"></script>
 <script defer src="js/asistencia.js?v=20261117a"></script>
 <script defer src="js/vacaciones.js?v=20261001a"></script>
 <script defer src="js/comisiones_pago.js?v=20261205c"></script>

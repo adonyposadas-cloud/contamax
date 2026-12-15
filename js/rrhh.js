@@ -1108,16 +1108,36 @@ window.filtrarEmpleados = () => {
   `).join('')
 }
 
+// Edad cumplida a hoy a partir de la fecha de nacimiento (YYYY-MM-DD). null si no hay fecha.
+function empEdadDe (iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '')
+  if (!m) return null
+  const hoy = new Date()
+  let edad = hoy.getFullYear() - +m[1]
+  const mes = hoy.getMonth() + 1, dia = hoy.getDate()
+  if (mes < +m[2] || (mes === +m[2] && dia < +m[3])) edad--
+  return edad >= 0 && edad < 120 ? edad : null
+}
+window.empEdadDe = empEdadDe
+window.empMostrarEdad = () => {
+  const el = document.getElementById('emp-edad-calc')
+  if (!el) return
+  const edad = empEdadDe(document.getElementById('emp-fecha-nac')?.value)
+  el.textContent = edad == null ? '' : '· ' + edad + ' años'
+}
+
 window.openModalEmpleado = () => {
   editingEmpleadoId = null
   document.getElementById('modal-emp-title').textContent = 'Nuevo empleado'
-  ;['emp-nombre','emp-identidad','emp-puesto','emp-centro','emp-sueldo','emp-fecha-ingreso','emp-edad','emp-cta-banco','emp-cxc'].forEach(id => {
+  ;['emp-nombre','emp-identidad','emp-puesto','emp-centro','emp-sueldo','emp-fecha-ingreso','emp-fecha-nac','emp-nombre-pila','emp-celular','emp-cta-banco','emp-cxc'].forEach(id => {
     const el = document.getElementById(id); if (el) el.value = ''
   })
   document.getElementById('emp-seccion').value = 'GO Taller'
   document.getElementById('emp-banco').value = 'Bac Credomatic'
   document.getElementById('emp-forma-pago').value = 'BAC'
   document.getElementById('emp-es-socio').checked = false
+  document.getElementById('emp-felicitar').value = 'grupo'
+  window.empMostrarEdad()
   _syncConfUI(null)
   _syncRapUI(null)
   openModal('modal-empleado')
@@ -1135,7 +1155,11 @@ window.editarEmpleado = (id) => {
   document.getElementById('emp-centro').value = e.centro_costo || ''
   document.getElementById('emp-sueldo').value = e.sueldo_mensual || ''
   document.getElementById('emp-fecha-ingreso').value = e.fecha_ingreso || ''
-  document.getElementById('emp-edad').value = e.edad || ''
+  document.getElementById('emp-fecha-nac').value = e.fecha_nacimiento || ''
+  document.getElementById('emp-nombre-pila').value = e.nombre_pila || ''
+  document.getElementById('emp-celular').value = e.celular || ''
+  document.getElementById('emp-felicitar').value = e.felicitar_cumple || 'grupo'
+  window.empMostrarEdad()
   document.getElementById('emp-cta-banco').value = e.cuenta_bancaria || ''
   document.getElementById('emp-banco').value = e.banco || 'Bac Credomatic'
   document.getElementById('emp-cxc').value = e.cuenta_cxc || ''
@@ -1157,7 +1181,12 @@ window.guardarEmpleado = async () => {
     centro_costo: document.getElementById('emp-centro').value.trim() || null,
     sueldo_mensual: parseFloat(document.getElementById('emp-sueldo').value) || 0,
     fecha_ingreso: document.getElementById('emp-fecha-ingreso').value || null,
-    edad: parseInt(document.getElementById('emp-edad').value) || null,
+    fecha_nacimiento: document.getElementById('emp-fecha-nac').value || null,
+    // la edad sale de la fecha; se sigue guardando para los reportes que la leen
+    edad: empEdadDe(document.getElementById('emp-fecha-nac').value),
+    nombre_pila: document.getElementById('emp-nombre-pila').value.trim() || null,
+    celular: document.getElementById('emp-celular').value.trim() || null,
+    felicitar_cumple: document.getElementById('emp-felicitar').value || 'grupo',
     cuenta_bancaria: document.getElementById('emp-cta-banco').value.trim() || null,
     banco: document.getElementById('emp-banco').value,
     cuenta_cxc: document.getElementById('emp-cxc').value.trim() || null,
@@ -1195,7 +1224,7 @@ window.guardarEmpleado = async () => {
   // Auditoría
   if (editingEmpleadoId) {
     const _orig = allEmpleados.find(e => e.id === editingEmpleadoId) || {}
-    const _campos = { nombre: 'nombre', seccion: 'sección', sueldo_mensual: 'sueldo', forma_pago: 'forma pago', banco: 'banco', cuenta_bancaria: 'cuenta', es_socio: 'es_socio', centro_costo: 'centro', identidad: 'identidad', puesto: 'puesto', cuenta_cxc: 'cuenta CxC' }
+    const _campos = { nombre: 'nombre', seccion: 'sección', sueldo_mensual: 'sueldo', forma_pago: 'forma pago', banco: 'banco', cuenta_bancaria: 'cuenta', es_socio: 'es_socio', centro_costo: 'centro', identidad: 'identidad', puesto: 'puesto', cuenta_cxc: 'cuenta CxC', fecha_nacimiento: 'fecha nacimiento', nombre_pila: 'nombre de pila', celular: 'celular', felicitar_cumple: 'felicitar' }
     const _cambios = Object.keys(_campos).filter(k => String(_orig[k] ?? '') !== String(payload[k] ?? '')).map(k => _campos[k])
     window.logActividad?.('empleado_editado', 'rrhh', `${nombre}${_cambios.length ? ' · cambió: ' + _cambios.join(', ') : ''}`)
   } else {
@@ -1214,7 +1243,56 @@ window.toggleEmpleadoActivo = async (id, activo) => {
   await loadEmpleados()
 }
 
-// ── Importar empleados desde Excel ──
+// ── Descargar el expediente completo a Excel ──
+// Todos los empleados (activos e inactivos), sin importar el filtro de la pantalla.
+window.descargarEmpleadosExcel = () => {
+  const XLSX = window.XLSX
+  if (!XLSX) { window.toast?.('No cargó la librería de Excel, recargá la página', 'error'); return }
+  if (!allEmpleados.length) { window.toast?.('No hay empleados para descargar', 'error'); return }
+  const sn = v => v ? 'Sí' : 'No'
+  const felic = { grupo: 'En el grupo', privado: 'En privado', no: 'No felicitar' }
+  const filas = allEmpleados.map(e => ({
+    'Código': e.codigo || '',
+    'Nombre completo': e.nombre || '',
+    'Nombres (RAP)': e.nombres || '',
+    'Apellidos (RAP)': e.apellidos || '',
+    'Nombre de pila': e.nombre_pila || '',
+    'Identidad': e.identidad || '',
+    'Fecha de nacimiento': e.fecha_nacimiento || '',
+    'Edad': e.fecha_nacimiento ? empEdadDe(e.fecha_nacimiento) : (e.edad ?? ''),
+    'Celular': e.celular || '',
+    'Felicitar cumpleaños': felic[e.felicitar_cumple] || '',
+    'Puesto': e.puesto || '',
+    'Sección': e.seccion || '',
+    'Centro de costo': e.centro_costo || '',
+    'Sueldo mensual': +e.sueldo_mensual || 0,
+    'Fecha de ingreso': e.fecha_ingreso || '',
+    'Banco': e.banco || '',
+    'Cuenta bancaria': e.cuenta_bancaria || '',
+    'Forma de pago': e.forma_pago || '',
+    'Cuenta CxC': e.cuenta_cxc || '',
+    'Socio': sn(e.es_socio),
+    'Cotiza RAP': sn(e.cotiza_rap !== false),
+    'Sueldo RAP': e.sueldo_rap ?? '',
+    'Planilla confidencial': sn(e.planilla_confidencial),
+    'Sueldo real total (conf.)': e.planilla_confidencial ? (+e.sueldo_confidencial || 0) : '',
+    'Centro del gasto (conf.)': e.planilla_confidencial ? (e.conf_centro || '') : '',
+    'Acumula provisiones (conf.)': e.planilla_confidencial ? sn(e.conf_provisiona) : '',
+    'Estado': e.activo ? 'Activo' : 'Inactivo',
+  }))
+  const ws = XLSX.utils.json_to_sheet(filas)
+  ws['!cols'] = Object.keys(filas[0]).map(k => ({ wch: Math.min(40, Math.max(k.length, ...filas.map(f => String(f[k] ?? '').length)) + 2) }))
+  ws['!autofilter'] = { ref: ws['!ref'] }
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, ws, 'Empleados')
+  const hoy = new Date()
+  const f = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`
+  XLSX.writeFile(wb, `Expediente_empleados_${f}.xlsx`)
+  window.logActividad?.('empleados_descargados', 'rrhh', `${filas.length} empleados a Excel`)
+}
+
+// ── Importar empleados desde Excel (carga inicial del formato viejo de planilla) ──
+// Ya no tiene botón: los empleados se crean y editan desde el expediente.
 window.importarEmpleadosExcel = async () => {
   const input = document.createElement('input')
   input.type = 'file'
@@ -3904,6 +3982,7 @@ function ensureBonoModal() {
       </div>
       <div class="modal-actions">
         <button class="btn btn-ghost" type="button" onclick="closeModalBono()">Cerrar</button>
+        <button class="btn btn-ghost" id="pb-btn-excel" type="button" onclick="window.descargarPlanillaBonoExcel()" style="display:none"><svg class=ico aria-hidden=true><use href=#i-download></use></svg> Descargar Excel</button>
         <button class="btn btn-gold" id="pb-btn-partida" type="button" onclick="window.generarPartidaBono()" style="display:none">Generar partida (borrador) + liquidar adelantos</button>
       </div>
     </div>`
@@ -3918,7 +3997,48 @@ window.abrirPlanillaBono = () => {
   document.getElementById('pb-resultado').innerHTML = ''
   document.getElementById('pb-periodo').textContent = ''
   document.getElementById('pb-btn-partida').style.display = 'none'
+  document.getElementById('pb-btn-excel').style.display = 'none'
   document.getElementById('modal-planilla-bono').classList.add('open')
+}
+
+// Baja a Excel lo que se calculó en pantalla, con el sueldo y la fórmula para revisarlo.
+window.descargarPlanillaBonoExcel = () => {
+  const XLSX = window.XLSX
+  if (!XLSX) { window.toast?.('No cargó la librería de Excel, recargá la página', 'error'); return }
+  if (!_bonoCtx || !_bonoCtx.filas.length) { window.toast?.('Primero calculá la planilla', 'error'); return }
+  const { tipo, desde, hasta, label, filas } = _bonoCtx
+  const r2 = x => Math.round(x * 100) / 100
+  const titulo = tipo === 'catorceavo' ? 'Catorceavo' : 'Aguinaldo'
+  const fechaPago = document.getElementById('pb-fecha-pago')?.value || ''
+  const enc = ['#', 'Empleado', 'Sección', 'Fecha ingreso', 'Sueldo mensual', 'Días', '% del año',
+    'Bono (sueldo / 360 × días)', 'Adelantos', 'Neto a pagar', 'Cuenta CxC']
+  const datos = filas.map((f, i) => [
+    i + 1, f.nombre, f.seccion || '', f.fecha_ingreso || '', r2(f.sueldo_mensual), f.dias,
+    r2(Math.min(f.dias, 360) / 360 * 100), f.bono_bruto, f.adelantos, f.neto, f.cuenta_cxc || ''
+  ])
+  const tot = i => r2(filas.reduce((s, f) => s + (f[i] || 0), 0))
+  const aoa = [
+    [`Planilla de ${titulo} ${label}`],
+    [`Período: ${desde} a ${hasta} · Fecha de pago: ${fechaPago} · Base 30/360, exento de IHSS/ISR`],
+    [],
+    enc,
+    ...datos,
+    [],
+    ['', 'TOTALES', '', '', tot('sueldo_mensual'), '', '', tot('bono_bruto'), tot('adelantos'), tot('neto'), ''],
+  ]
+  const ws = XLSX.utils.aoa_to_sheet(aoa)
+  ws['!cols'] = [4, 38, 12, 13, 15, 7, 10, 24, 13, 15, 14].map(wch => ({ wch }))
+  // Formato de lempiras en las columnas de montos
+  for (let r = 4; r < aoa.length; r++) {
+    for (const c of [4, 7, 8, 9]) {
+      const cell = ws[XLSX.utils.encode_cell({ r, c })]
+      if (cell && typeof cell.v === 'number') cell.z = '#,##0.00'
+    }
+  }
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, ws, titulo)
+  XLSX.writeFile(wb, `Planilla_${label.replace(/\s+/g, '_')}.xlsx`)
+  window.logActividad?.('planilla_bono_descargada', 'rrhh', `${titulo} ${label} · ${filas.length} empleados`)
 }
 
 window.calcularPlanillaBono = async () => {
@@ -3994,6 +4114,7 @@ window.calcularPlanillaBono = async () => {
     </tbody></table></div>`
 
   document.getElementById('pb-btn-partida').style.display = (negativos.length || yaExiste) ? 'none' : ''
+  document.getElementById('pb-btn-excel').style.display = filas.length ? '' : 'none'
 }
 
 window.regenerarBono = async () => {

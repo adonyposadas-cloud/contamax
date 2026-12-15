@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v256-import-dup-total'
+const CACHE_NAME = 'contamax-v257-empleados-excel-cumple'
 
 self.addEventListener('install', e => {
   self.skipWaiting()
