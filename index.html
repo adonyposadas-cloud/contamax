@@ -2168,6 +2168,12 @@
         <div class="form-card" style="margin-bottom:14px;padding:12px 16px">
           <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
             <input type="text" id="pe-buscar" placeholder="Buscar por nombre del empleado..." oninput="filtrarPrestamosEmp()" style="flex:1;min-width:200px">
+            <select id="pe-f-tipo" onchange="filtrarPrestamosEmp()" style="min-width:180px"><option value="">Todos los tipos</option></select>
+            <select id="pe-f-estado" onchange="filtrarPrestamosEmp()" style="min-width:140px">
+              <option value="">Activos y pagados</option>
+              <option value="activo">Solo activos</option>
+              <option value="pagado">Solo pagados</option>
+            </select>
           </div>
         </div>
         <div class="table-wrap">
@@ -2187,6 +2193,7 @@
               </tr>
             </thead>
             <tbody id="tbody-prestamos-emp"></tbody>
+            <tfoot id="tfoot-prestamos-emp"></tfoot>
           </table>
         </div>
       </div>
@@ -4038,7 +4045,7 @@
 <script defer src="js/timers_taxis.js?v=20261202a"></script>
 <script defer src="js/cierre_diario.js?v=20261126a"></script>
 <script defer src="js/vencimientos.js?v=20260921t"></script>
-<script defer src="js/rrhh.js?v=20261215a"></script>
+<script defer src="js/rrhh.js?v=20261215b"></script>
 <script defer src="js/asistencia.js?v=20261117a"></script>
 <script defer src="js/vacaciones.js?v=20261001a"></script>
 <script defer src="js/comisiones_pago.js?v=20261215a"></script>

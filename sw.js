@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v258-taxis-altas-comisiones'
+const CACHE_NAME = 'contamax-v259-prestamos-filtro-tipo'
 
 self.addEventListener('install', e => {
   self.skipWaiting()

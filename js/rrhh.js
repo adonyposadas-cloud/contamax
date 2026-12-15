@@ -3490,8 +3490,19 @@ window.loadPrestamosEmp = async () => {
   document.getElementById('stat-pe-activos').textContent = activos.length
   document.getElementById('stat-pe-monto').textContent = 'L. ' + fmt(totalSaldo)
 
+  // Filtro por tipo: los tipos que existen en la tabla (conserva lo elegido)
+  const selTipo = document.getElementById('pe-f-tipo')
+  if (selTipo) {
+    const actual = selTipo.value
+    const tipos = [...new Set(allPrestamosEmp.map(p => p.tipo).filter(Boolean))]
+      .sort((a, b) => peTipoLabel(a).localeCompare(peTipoLabel(b)))
+    selTipo.innerHTML = '<option value="">Todos los tipos</option>' +
+      tipos.map(t => `<option value="${t}">${peTipoLabel(t)}</option>`).join('')
+    selTipo.value = tipos.includes(actual) ? actual : ''
+  }
+
   // Table
-  renderPrestamosEmpTable(allPrestamosEmp)
+  filtrarPrestamosEmp()
 
   // Populate employee select in modal
   const sel = document.getElementById('pe-empleado')
@@ -3499,16 +3510,39 @@ window.loadPrestamosEmp = async () => {
     allEmpleados.filter(e => e.activo).map(e => `<option value="${e.id}">${e.nombre}</option>`).join('')
 }
 
+function peTipoLabel(t) {
+  return t === 'prestaciones' ? 'Cargo a prestaciones'
+    : t === 'adelanto_aguinaldo' ? 'Adelanto aguinaldo'
+    : t === 'adelanto_catorceavo' ? 'Adelanto catorceavo'
+    : t === 'prestamo' ? 'Préstamo' : (t || '—')
+}
+
+// Fila de totales de lo que se ve (según búsqueda, tipo y estado)
+function renderPrestamosEmpTotales(lista) {
+  const tf = document.getElementById('tfoot-prestamos-emp')
+  if (!tf) return
+  if (!lista.length) { tf.innerHTML = ''; return }
+  const sum = (k) => lista.reduce((s, p) => s + (Number(p[k]) || 0), 0)
+  const activos = lista.filter(p => p.activo)
+  const cuota = activos.reduce((s, p) => s + (Number(p.cuota_quincenal) || 0), 0)
+  tf.innerHTML = `<tr style="font-weight:700;background:var(--bg3)">
+      <td colspan="3">TOTAL · ${lista.length} préstamo(s)${activos.length !== lista.length ? ` · ${activos.length} activo(s)` : ''}</td>
+      <td style="text-align:right">L. ${fmt(sum('monto_original'))}</td>
+      <td style="text-align:right;color:var(--gold)">L. ${fmt(sum('saldo'))}</td>
+      <td style="text-align:right" title="Suma de cuotas de los préstamos activos">L. ${fmt(cuota)}</td>
+      <td colspan="4"></td>
+    </tr>`
+}
+
 function renderPrestamosEmpTable(lista) {
   const tbody = document.getElementById('tbody-prestamos-emp')
   if (!tbody) return
+  renderPrestamosEmpTotales(lista)
   if (!lista.length) {
     tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text3)">Sin préstamos</td></tr>'
     return
   }
-  const tipoLabel = (t) => t === 'prestaciones' ? 'Cargo a prestaciones'
-    : t === 'adelanto_aguinaldo' ? 'Adelanto aguinaldo'
-    : t === 'adelanto_catorceavo' ? 'Adelanto catorceavo' : t
+  const tipoLabel = peTipoLabel
   const sinCuota = (t) => t === 'prestaciones' || t === 'adelanto_aguinaldo' || t === 'adelanto_catorceavo'
   const esSuper = window._currentProfile?.()?.rol === 'super_admin'
   tbody.innerHTML = lista.map(p => `
@@ -3532,7 +3566,12 @@ function renderPrestamosEmpTable(lista) {
 
 window.filtrarPrestamosEmp = () => {
   const q = (document.getElementById('pe-buscar')?.value || '').trim().toUpperCase()
-  const lista = !q ? allPrestamosEmp : allPrestamosEmp.filter(p => (p.empleado?.nombre || '').toUpperCase().includes(q))
+  const tipo = document.getElementById('pe-f-tipo')?.value || ''
+  const estado = document.getElementById('pe-f-estado')?.value || ''
+  const lista = allPrestamosEmp.filter(p =>
+    (!q || (p.empleado?.nombre || '').toUpperCase().includes(q)) &&
+    (!tipo || p.tipo === tipo) &&
+    (!estado || (estado === 'activo' ? p.activo : !p.activo)))
   renderPrestamosEmpTable(lista)
 }
 
