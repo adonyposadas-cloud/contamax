@@ -1,3 +1,5 @@
+-- OJO (16/12/2026): tx_timers_ultima_prog se reemplaza en tx_timers_ordenes_en_historial.sql
+-- (suma las órdenes cumplidas). Si corrés este archivo, corré ese después.
 -- ═══════════════════════════════════════════════════════════════
 --  Panel de timers de Taxis (eWeLink)
 --  Correr en Supabase de CONTAMAX → SQL Editor. NO lleva la clave del bot:

@@ -429,7 +429,7 @@
           <th style="padding:4px 6px;font-weight:600">CORTE QUE LE DEJÓ</th>
         </tr></thead>
         <tbody>${cargadas.map(r => `<tr style="border-top:1px solid var(--border)">
-          <td style="padding:6px">${fechaHN(r.updated_at)}<div style="font-size:11px;color:var(--text3)">${hace(r.updated_at)}</div></td>
+          <td style="padding:6px">${fechaHN(r.updated_at)}<div style="font-size:11px;color:var(--text3)">${hace(r.updated_at)}${String(r.resultado || '').startsWith('orden') ? ` · <span style="color:var(--blue)">${esc(r.resultado)}</span>` : ''}</div></td>
           <td style="padding:6px">${fechaHN(corteDe(r.at_nuevo))}</td>
         </tr>`).join('')}</tbody></table>
         ${cargadas.length < total ? `<div style="text-align:center;padding:10px">

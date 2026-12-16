@@ -1,3 +1,5 @@
+-- OJO (16/12/2026): tx_timers_historial se reemplaza en tx_timers_ordenes_en_historial.sql
+-- (suma las órdenes cumplidas). Si corrés este archivo, corré ese después.
 -- ═══════════════════════════════════════════════════════════════
 --  Timers Taxis · historial de programaciones de una unidad
 --
