@@ -4921,6 +4921,38 @@ window.guardarPartida = async (estado) => {
     }
   }
 
+  // ── UNA PARTIDA DE CAJA NO QUEDA APROBADA SIN SU CONTEO GRABADO ──
+  // Si el insert de arriba fallaba, solo salía un aviso y la partida quedaba
+  // aprobada igual: el dinero salía de libros pero no del conteo, y Caja General
+  // mostraba una diferencia que nadie sabía de dónde venía (#9013, VALE ALYN,
+  // L 10,000, 14/12/2026). Caja General ya hacía esto bien: sin conteo no aprueba.
+  // Acá se relee lo grabado y, si falta el conteo de alguna línea de caja, la
+  // partida vuelve a pendiente de caja para contarla desde ahí.
+  if (estadoFinal === 'aprobada' && tocaCaja) {
+    const { data: grabados, error: grErr } = await sb.from('conteo_billetes')
+      .select('id, tipo, total_monto').eq('partida_id', partidaId)
+    const usados = []
+    const faltan = grErr ? lineasCaja : lineasCaja.filter(l => {
+      if (!((parseFloat(l.monto) || 0) > 0)) return false
+      const tipoEsp = l.tipo === 'debito' ? 'ingreso' : 'egreso'
+      const c = (grabados || []).find(x => x.tipo === tipoEsp && !usados.includes(x.id)
+        && Math.abs((parseFloat(x.total_monto) || 0) - (parseFloat(l.monto) || 0)) < 0.01)
+      if (c) { usados.push(c.id); return false }
+      return true
+    })
+    if (faltan.length) {
+      const { error: revErr } = await sb.from('partidas_contables')
+        .update({ estado: 'pendiente_caja', aprobada_at: null, aprobada_por: null })
+        .eq('id', partidaId)
+      if (!revErr) estadoFinal = 'pendiente_caja'
+      const cuales = faltan.map(l => `${l.cuenta_codigo} ${fmtL(parseFloat(l.monto) || 0)}`).join(' · ')
+      alert(`⚠️ No se pudo grabar el conteo de billetes de: ${cuales}.\n\n` +
+        (revErr
+          ? 'Y tampoco se pudo dejar la partida pendiente: quedó APROBADA SIN CONTEO. Avisá para corregirla.'
+          : 'La partida quedó PENDIENTE DE CAJA. Aprobala desde Caja General contando los billetes.'))
+    }
+  }
+
   // ── SINCRONIZAR LIBRO DE COMPRAS ──
   // Aplica a compras cargadas a mano Y a las importadas de Taller Alpha.
   // Al separar 'compra_alpha' como tipo propio, esta condicion dejaba fuera del

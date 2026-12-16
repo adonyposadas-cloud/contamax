@@ -767,10 +767,21 @@ async function calcularNovedades() {
   const finAyer = new Date(fAyer + 'T12:00:00').getDay() === 6 ? 13 * 60 : HORA_SALIDA_LV
   const hace60 = _addDaysStr(fHoy, -60)
 
-  const { data: mapas } = await sb.from('reloj_empleados').select('pin, empleado_nombre, activo')
-  const mapaPin = {}
-  for (const r of (mapas || [])) if (r.activo !== false && r.empleado_nombre) mapaPin[String(r.pin)] = r.empleado_nombre
+  // El PIN se vincula por empleado_id, no por nombre: el nombre guardado en
+  // reloj_empleados puede no ser igual al de Empleados ("Edder Noe Fortin" vs
+  // "Edder Noe Fortin Baca", 16/12/2026) y entonces no salía ni como ausente.
+  const { data: mapas } = await sb.from('reloj_empleados').select('pin, empleado_id, empleado_nombre, activo')
   const { data: empleados } = await sb.from('empleados').select('id, nombre').eq('activo', true)
+  const nombrePorId = {}
+  for (const e of (empleados || [])) nombrePorId[e.id] = e.nombre
+  const mapaPin = {}, idPorNombre = {}
+  for (const r of (mapas || [])) {
+    if (r.activo === false) continue
+    const nom = (r.empleado_id && nombrePorId[r.empleado_id]) || r.empleado_nombre
+    if (!nom) continue
+    mapaPin[String(r.pin)] = nom
+    if (r.empleado_id) idPorNombre[nom.toUpperCase()] = r.empleado_id
+  }
   const { data: permisos } = await sb.from('permisos_empleados').select('*').eq('eliminado', false).gte('fecha', hace60).lte('fecha', fHoy)
   const { data: marc } = await sb.from('marcaciones_raw').select('pin, fecha, hora').gte('fecha', fAyer).lte('fecha', fHoy).limit(20000)
 
@@ -787,7 +798,7 @@ async function calcularNovedades() {
     if (tm >= 720 && (d.salidaMin === null || tm > d.salidaMin)) { d.salidaMin = tm; d.salida = String(mk.hora).slice(0, 5) }
   }
   const tienePermiso = (nombre, fecha) => (permisos || []).some(p => {
-    if (p.empleado_nombre?.toUpperCase() !== nombre.toUpperCase()) return false
+    if (!_matchEmpleado(idPorNombre[nombre.toUpperCase()] || null, nombre, p)) return false
     const ini = p.fecha
     const fin = p.fecha_fin || (p.dias > 1 ? _addDaysStr(p.fecha, p.dias - 1) : p.fecha)
     return fecha >= ini && fecha <= fin
@@ -2000,7 +2011,7 @@ window.procesarRelojOnline = async () => {
   await loadConfig()
 
   // Mapeo PIN → nombre (solo activos con empleado)
-  const { data: mapas } = await sb.from('reloj_empleados').select('pin, empleado_nombre, activo')
+  const { data: mapas } = await sb.from('reloj_empleados').select('pin, empleado_id, empleado_nombre, activo')
   const mapaPin = {}
   for (const r of (mapas || [])) if (r.activo !== false && r.empleado_nombre) mapaPin[String(r.pin)] = r.empleado_nombre
 
@@ -2045,7 +2056,41 @@ window.procesarRelojOnline = async () => {
   asistenciaData = calcularAsistencia(dayRecords, permisosCache)
   const [refY, refM] = dayRecords[0].fecha.split('-').map(Number)
   const bounds = _periodoBounds(refY, refM, quincena)
-  asistenciaResumen = calcularResumenQuincenal(asistenciaData, empleados || [], bounds.inicio, bounds.fin, bounds.base)
+  // Las faltas se cuentan hasta HOY: a mitad de quincena, los días que todavía no
+  // llegan no son faltas.
+  const hoyYMD = _localYMD(new Date())
+  const finFaltas = bounds.fin < hoyYMD ? bounds.fin : hoyYMD
+  // Permisos de toda la quincena (no solo hasta el último día con marcas): un
+  // permiso para un día sin marcas también tiene que justificar la falta.
+  const { data: permQ } = await sb.from('permisos_empleados').select('*').eq('eliminado', false)
+    .gte('fecha', _addDaysStr(bounds.inicio, -31)).lte('fecha', bounds.fin)
+  permisosCache = permQ || permisosCache
+  asistenciaResumen = calcularResumenQuincenal(asistenciaData, empleados || [], bounds.inicio, finFaltas, bounds.base)
+
+  // Quien tiene PIN en el reloj pero no marcó NI UNA VEZ en el período no tenía
+  // registros, así que no salía en el reporte y sus ausencias no se veían
+  // (Carlos Antúnez, 16/12/2026: en Novedades salía ausente y aquí no aparecía).
+  // Se agrega con cero días y _aplicarSeptimo le cuenta las faltas, descontando
+  // los días con permiso o incapacidad.
+  const conResumen = new Set(asistenciaResumen.map(r => r.empleado_id).filter(Boolean))
+  const idsReloj = new Set((mapas || []).filter(r => r.activo !== false && r.empleado_id).map(r => r.empleado_id))
+  const nombresReloj = new Set(Object.values(mapaPin).map(_normNombre))
+  for (const e of (empleados || [])) {
+    if (conResumen.has(e.id) || !(idsReloj.has(e.id) || nombresReloj.has(_normNombre(e.nombre)))) continue
+    const r = { nombre: e.nombre, empleado_id: e.id, sueldo_mensual: e.sueldo_mensual, es_socio: e.es_socio,
+      dias: [], totalTarde: 0, totalHE: 0, totalNegativo: 0, diasTrabajados: 0, diasFalta: 0,
+      diasPagados: bounds.base, faltasInjustificadas: 0, semanasConFalta: 0, faltasDetalle: [],
+      alertas: ['ℹ️ No marcó ni una vez en el período'], sinSalida: [], tardeDeducir: 0, heNeto: 0,
+      minNoTrabajados: 0, diasSinSalidaPenal: 0 }
+    _aplicarSeptimo(r, new Set(), bounds.inicio, finFaltas, bounds.base, permisosCache, incapacidadesCache)
+    r.diasPermisoVac = _diasPermisoVac(e.id, e.nombre, permisosCache, {})
+    r.diasPermisoSinGoce = _diasPermisoSinGoce(e.id, e.nombre, permisosCache, {})
+    const incap = _incapacidadEnPeriodo(e.id, e.nombre, incapacidadesCache, bounds.inicio, bounds.fin)
+    r.diasIncapacidad = incap.dias
+    r.diasIncapEmpresa = incap.empresa
+    asistenciaResumen.push(r)
+  }
+  asistenciaResumen.sort((a, b) => a.nombre.localeCompare(b.nombre))
   renderAsistencia(fechaMin, fechaMax)
   window.toast?.(`${dayRecords.length} registros · ${asistenciaResumen.length} empleados · ${quincena}` +
     (sinMapeo.size ? ` · ${sinMapeo.size} PIN sin vincular (ignorados)` : ''), 'success')
