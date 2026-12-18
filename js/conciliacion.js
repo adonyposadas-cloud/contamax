@@ -588,7 +588,8 @@
       // Parece que el sistema deshizo una conciliación vieja, y no es cierto:
       // simplemente quedó fuera de la ventana. Peor aún, invita a re-agrupar y
       // duplicar marcas que ya existían.
-      // Solución: el rango efectivo cubre SIEMPRE lo que trae el archivo.
+      // Solución: el CRUCE usa siempre todo lo que trae el archivo, y después
+      // aplicarRango() deja a la vista solo el Desde/Hasta en los dos lados.
       const fechasArch = bancoMovs.map(m => m.fecha).filter(Boolean).sort()
       const desdeEf = fechasArch.length && fechasArch[0] < desde ? fechasArch[0] : desde
       const hastaEf = fechasArch.length && fechasArch[fechasArch.length - 1] > hasta ? fechasArch[fechasArch.length - 1] : hasta
@@ -612,10 +613,11 @@
 
       // 3) Cruzar (marcas primero, luego monto+fecha)
       const res = conciliar(bancoMovs, libroMovs, tol, marcas)
-      const saldoBancoNeto = r2(bancoMovs.reduce((s, m) => s + (m.tipo === 'ingreso' ? m.monto : -m.monto), 0))
-      const saldoLibroNeto = r2(libroMovs.reduce((s, m) => s + (m.tipo === 'ingreso' ? m.monto : -m.monto), 0))
 
-      estadoConc = { bancoId, banco: bancoDef.label, cuenta: cuentaCod, cuentaNombre, desde: desdeEf, hasta: hastaEf, desdeForm: desde, hastaForm: hasta, rangoAmpliado, tol, ...res, saldoBancoNeto, saldoLibroNeto, reversosNetados: _ultimoNeteo, marcas }
+      // saldoBancoNeto / saldoLibroNeto los calcula aplicarRango() con lo que cae
+      // dentro del Desde/Hasta, no con todo el archivo.
+      estadoConc = { bancoId, banco: bancoDef.label, cuenta: cuentaCod, cuentaNombre, desde: desdeEf, hasta: hastaEf, desdeForm: desde, hastaForm: hasta, rangoAmpliado, tol, ...res, reversosNetados: _ultimoNeteo, marcas }
+      aplicarRango()
       renderResultado()
     } catch (e) {
       console.error('conciliar:', e)
@@ -726,9 +728,57 @@
       delete c._match; delete c._i; delete c._tomado
       return c
     })
-    const res = conciliar(limpiar(estadoConc.banco), limpiar(estadoConc.libro),
+    const res = conciliar(limpiar(estadoConc.bancoTodo || estadoConc.banco), limpiar(estadoConc.libroTodo || estadoConc.libro),
                           estadoConc.tol, estadoConc.marcas)
     Object.assign(estadoConc, res)
+    aplicarRango()
+  }
+
+  // Corta el resultado al Desde/Hasta del formulario, en LOS DOS lados.
+  //
+  // El cruce se hace con todo lo que trae el archivo (y el libro y las marcas de
+  // esos días): así las marcas guardadas, los grupos y la tolerancia de días
+  // funcionan igual aunque crucen el borde del rango. Recién después se deja a la
+  // vista solo lo que cae dentro de las fechas pedidas: si el archivo trae del 1 al
+  // 18 y se pide del 1 al 10, del banco y del libro se ve solo del 1 al 10.
+  //
+  // bancoTodo/libroTodo guardan el cruce completo: recalcularLocal() vuelve a
+  // cruzar desde ahí y marcasFaltantes() compara contra el archivo entero (si no,
+  // las marcas de los días 11 al 18 parecerían borradas por el banco).
+  //
+  // Un par conciliado con un lado dentro y otro fuera (depósito del 10 que el banco
+  // acreditó el 11, o un grupo de taxis que cruza el corte) mueve la diferencia sin
+  // aparecer en tránsito: se suma aparte en bordeDif para que la cuenta cierre.
+  // Se usa siempre el monto del BANCO, que es exacto por movimiento (una partida de
+  // grupo cubre varios depósitos y no sirve para partir la diferencia).
+  function aplicarRango() {
+    const e = estadoConc
+    if (!e || !Array.isArray(e.banco) || !Array.isArray(e.libro)) return
+    const d = e.desdeForm || e.desde, h = e.hastaForm || e.hasta
+    const dentro = (m) => !!m && m.fecha >= d && m.fecha <= h
+    const sg = (m) => (m.tipo === 'ingreso' ? 1 : -1) * r2(Math.abs(Number(m.monto) || 0))
+    e.bancoTodo = e.banco; e.libroTodo = e.libro
+    e.banco = e.bancoTodo.filter(dentro)
+    e.libro = e.libroTodo.filter(dentro)
+    e.fueraBanco = e.bancoTodo.length - e.banco.length
+    e.fueraLibro = e.libroTodo.length - e.libro.length
+    e.soloBanco = (e.soloBanco || []).filter(dentro)
+    e.soloLibro = (e.soloLibro || []).filter(dentro)
+    e.pares = (e.pares || []).filter(p => dentro(p.banco) || dentro(p.libro))
+    const vistos = new Set()
+    let borde = 0, bordeN = 0
+    for (const p of e.pares) {
+      const bi = dentro(p.banco), li = dentro(p.libro)
+      p.fueraRango = !(bi && li)
+      if (!p.fueraRango || vistos.has(p.banco._i)) continue
+      vistos.add(p.banco._i); bordeN++
+      // banco dentro y libro fuera: suma al banco sin contraparte en el libro (+);
+      // banco fuera y libro dentro: el libro lo trae y el banco no (−).
+      borde += bi ? sg(p.banco) : -sg(p.banco)
+    }
+    e.bordeDif = r2(borde); e.bordeN = bordeN
+    e.saldoBancoNeto = r2(e.banco.reduce((s, m) => s + sg(m), 0))
+    e.saldoLibroNeto = r2(e.libro.reduce((s, m) => s + sg(m), 0))
   }
 
   function resumenGrupo(marcas) {
@@ -766,7 +816,7 @@
   }
 
   window._cbDesconciliarTodas = async function () {
-    const faltan = marcasFaltantes(estadoConc?.marcas, estadoConc?.banco)
+    const faltan = marcasFaltantes(estadoConc?.marcas, estadoConc?.bancoTodo || estadoConc?.banco)
     if (!faltan.length) { window.toast?.('No hay marcas para desconciliar', 'error'); return }
     try {
       // Juntar los grupos completos de cada huérfana. Varias huérfanas pueden
@@ -989,7 +1039,7 @@
     const resumen = document.getElementById('cb-resumen')
     const dif = r2(e.saldoBancoNeto - e.saldoLibroNeto)
     const cuadra = Math.abs(dif) < 0.01
-    const faltan = marcasFaltantes(e.marcas, e.banco)
+    const faltan = marcasFaltantes(e.marcas, e.bancoTodo || e.banco)
     const gi = e.gruposIncompletos || []
     // Solo lo que el banco NO trae puede explicar el descuadre. Lo que perdió su
     // marca sigue en el extracto (queda en "Solo en banco"), así que no mueve el
@@ -1000,9 +1050,10 @@
     const sinMarcaTot = r2(gi.reduce((s, g) => s + Number(g.sinMarca || 0), 0))
     const sobraTot    = r2(gi.reduce((s, g) => s + Number(g.sobra || 0), 0))
     const banner = `<div style="padding:11px 16px;border-radius:10px;margin-bottom:12px;font-weight:700;font-size:15px;background:${cuadra ? 'rgba(22,163,74,.12)' : 'rgba(248,81,73,.12)'};border:1px solid ${cuadra ? 'var(--green)' : 'var(--red)'};color:${cuadra ? 'var(--green)' : 'var(--red)'}">${cuadra ? '✓ CUADRA — banco y libro coinciden' : `⚠ NO CUADRA — Diferencia ${fmtL(dif)}`}${faltan.length ? ` · ${faltan.length} conciliado(s) ya no está(n) en el extracto` : ''}${gi.length ? `<div style="font-weight:500;font-size:12.5px;margin-top:5px;color:var(--amber)">🧩 ${gi.length} grupo(s) incompleto(s)${sinBancoTot !== 0 ? ` · ${fmtL(sinBancoTot)} que el banco ya no trae` : ''}${sinMarcaTot !== 0 ? ` · ${fmtL(sinMarcaTot)} de marcas perdidas (el dinero está, quedó en "Solo en banco")` : ''}${sobraTot !== 0 ? ` · ${fmtL(sobraTot)} que el extracto trae de más que el libro (revisá la partida)` : ''}</div>` : ''}</div>`
-    const avisoRango = e.rangoAmpliado ? `<div style="padding:9px 14px;border-radius:9px;margin-bottom:10px;background:rgba(59,130,246,.10);border:1px solid var(--blue,#3b82f6);color:#9ec5fe;font-size:12.5px">
-      📅 El archivo trae movimientos del <strong>${e.desde}</strong> al <strong>${e.hasta}</strong>, fuera del rango que pusiste (${e.desdeForm} → ${e.hastaForm}).
-      Se amplió solo para cargar el libro y las marcas de esos días — si no, las conciliaciones viejas de esas fechas aparecerían como si nunca se hubieran hecho.
+    const avisoRango = (e.fueraBanco || e.fueraLibro || e.bordeN) ? `<div style="padding:9px 14px;border-radius:9px;margin-bottom:10px;background:rgba(59,130,246,.10);border:1px solid var(--blue,#3b82f6);color:#9ec5fe;font-size:12.5px">
+      📅 Se muestra solo del <strong>${e.desdeForm}</strong> al <strong>${e.hastaForm}</strong>, en el banco y en el libro.${e.rangoAmpliado ? ` El archivo trae del ${e.desde} al ${e.hasta}.` : ''}
+      Quedaron fuera ${e.fueraBanco || 0} movimiento(s) del banco y ${e.fueraLibro || 0} del libro.
+      ${e.bordeN ? `<br>🔀 ${e.bordeN} conciliado(s) tienen su pareja fuera de esas fechas (por ejemplo, depositado el último día y acreditado por el banco al día siguiente). Mueven la diferencia en <strong>${fmtL(e.bordeDif)}</strong>; en la lista de conciliados salen marcados con 🔀.` : ''}
     </div>` : ''
     resumen.innerHTML = banner + avisoRango + `
       <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px">
@@ -1207,7 +1258,7 @@
       <td style="font-size:12px">#${p.libro.numero_partida || '—'}</td>
       <td style="text-align:right;font-family:var(--mono)">${fmtL(p.banco.monto)}</td>
       <td style="text-align:center;font-size:12px;color:var(--text3)">${p.dias}</td>
-      <td style="font-size:11px;color:var(--gold)">${p.porGrupo ? '🧩 grupo' : (p.porMarca ? '🔗 marca' : '')}</td>
+      <td style="font-size:11px;color:var(--gold)">${p.fueraRango ? '<span title="Su pareja está fuera del rango de fechas">🔀</span> ' : ''}${p.porGrupo ? '🧩 grupo' : (p.porMarca ? '🔗 marca' : '')}</td>
     </tr>`
   }
 
@@ -1269,7 +1320,8 @@
     const explicado = r2(netoSoloBanco - netoSoloLibro)
     const gi = e.gruposIncompletos || []
     const brechaGrupos = r2(gi.reduce((s, g) => s + Number(g.sinBanco || 0) + Number(g.sobra || 0), 0))
-    const sinExplicar = r2(dif - explicado - brechaGrupos)
+    const borde = Number(e.bordeDif || 0)
+    const sinExplicar = r2(dif - explicado - brechaGrupos - borde)
 
     const quien = window._currentProfile?.()?.nombre || window._currentProfile?.()?.email || ''
     const hoy = new Date().toISOString().slice(0, 10)
@@ -1279,7 +1331,7 @@
       [],
       ['Cuenta', `${e.cuenta || ''} ${e.cuentaNombre || ''}`.trim()],
       ['Banco (formato)', e.bancoId || ''],
-      ['Período del extracto', `${e.desde || ''} al ${e.hasta || ''}`],
+      ['Período conciliado', `${e.desdeForm || e.desde || ''} al ${e.hastaForm || e.hasta || ''}`],
       ['Tolerancia de días', e.tol ?? ''],
       ['Generado', `${hoy}${quien ? ' por ' + quien : ''}`],
       [],
@@ -1293,6 +1345,7 @@
       ['(−) En el libro y NO en el banco', (e.soloLibro || []).length, -netoSoloLibro],
       ['Subtotal explicado por partidas en tránsito', '', explicado],
       ['Brecha de grupos incompletos', gi.length, brechaGrupos],
+      ['Conciliados con su pareja fuera del período', e.bordeN || 0, r2(borde)],
       ['SIN EXPLICAR (tiene que ser 0.00)', '', sinExplicar],
       [],
       ['Conciliados', (e.pares || []).length, ''],
@@ -1333,7 +1386,7 @@
       Cómo: p.porGrupo ? 'Grupo' : (p.porMarca ? 'Marca guardada' : 'Automático'),
     })), [12, 46, 12, 10, 10, 14, 12, 16])
 
-    const faltan = marcasFaltantes(e.marcas, e.banco)
+    const faltan = marcasFaltantes(e.marcas, e.bancoTodo || e.banco)
     if (gi.length || faltan.length) {
       const alertas = [['ALERTAS'], []]
       if (faltan.length) {
@@ -1351,7 +1404,7 @@
     }
 
     const limpio = String(e.cuenta || 'cuenta').replace(/[^\w-]/g, '')
-    XL.writeFile(wb, `Conciliacion_${limpio}_${e.desde}_al_${e.hasta}.xlsx`)
+    XL.writeFile(wb, `Conciliacion_${limpio}_${e.desdeForm || e.desde}_al_${e.hastaForm || e.hasta}.xlsx`)
     window.toast?.('Excel generado ✓', 'success')
   }
 
