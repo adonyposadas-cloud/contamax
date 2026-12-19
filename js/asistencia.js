@@ -530,6 +530,9 @@ function _aplicarSeptimo(r, presentes, fechaInicio, fechaFin, baseDias, permisos
   }
 }
 
+// Nombre del reloj (normalizado) → empleado_id, según el mapeo PIN de reloj_empleados.
+let _idRelojPorNombre = {}
+
 // ── SUMMARY PER EMPLOYEE ──
 function calcularResumenQuincenal(dayRecords, empleados, fechaInicio, fechaFin, baseDias) {
   const GRACIA_TARDE = configPlanilla.gracia_tarde_min || 30
@@ -545,24 +548,35 @@ function calcularResumenQuincenal(dayRecords, empleados, fechaInicio, fechaFin, 
     byEmpleado[d.nombre].dias.push(d)
   }
 
+  // Cruce nombre del reloj → ficha de empleado.
+  //
+  // 1º el empleado_id que el mapeo del reloj ya tiene amarrado a ese nombre.
+  // 2º el MEJOR parecido de nombre entre TODOS los empleados, no el primero que
+  //    pase alguna regla. Antes se usaba find() con las 5 reglas juntas, y la más
+  //    floja («mismo primer nombre + un apellido en común») ganaba si esa ficha
+  //    venía antes en la lista: las marcas de OSCAR ORLANDO FLORES ZAVALA se le
+  //    asignaban a Oscar Orlando Flores SANTOS (comparten «ORLANDO»), y Zavala
+  //    salía aparte con 0 presentes y 13 faltas.
+  const nivelParecido = (en, rn) => {
+    if (en === rn) return 1                                                     // igual
+    if (en.includes(rn) || rn.includes(en)) return 2                           // uno contiene al otro
+    const rnWords = rn.split(/\s+/), enWords = en.split(/\s+/)
+    if (rnWords.length >= 2 && rnWords.every(w => enWords.includes(w))) return 3 // todas las palabras del reloj están en la ficha
+    if (enWords.length >= 2 && enWords.every(w => rnWords.includes(w))) return 4 // todas las de la ficha están en el reloj
+    if (rnWords[0] === enWords[0] && rnWords.some(w => enWords.includes(w) && w !== rnWords[0])) return 5 // primer nombre + otra palabra
+    return 0
+  }
   for (const [nombre, r] of Object.entries(byEmpleado)) {
-    const emp = empleados.find(e => {
-      const en = _normNombre(e.nombre)
-      const rn = _normNombre(nombre)
-      // 1. Exact match
-      if (en === rn) return true
-      // 2. Contains (either direction)
-      if (en.includes(rn) || rn.includes(en)) return true
-      // 3. All words from clock name exist in employee name
-      const rnWords = rn.split(/\s+/)
-      if (rnWords.length >= 2 && rnWords.every(w => en.includes(w))) return true
-      // 4. All words from employee name exist in clock name
-      const enWords = en.split(/\s+/)
-      if (enWords.length >= 2 && enWords.every(w => rn.includes(w))) return true
-      // 5. First name + any shared surname
-      if (rnWords[0] === enWords[0] && rnWords.some(w => enWords.includes(w) && w !== rnWords[0])) return true
-      return false
-    })
+    const rn = _normNombre(nombre)
+    const idReloj = _idRelojPorNombre[rn]
+    let emp = idReloj ? empleados.find(e => e.id === idReloj) : null
+    if (!emp) {
+      let mejor = 99
+      for (const e of empleados) {
+        const n = nivelParecido(_normNombre(e.nombre), rn)
+        if (n && n < mejor) { mejor = n; emp = e }
+      }
+    }
     if (emp) {
       r.empleado_id = emp.id
       r.sueldo_mensual = emp.sueldo_mensual
@@ -1321,9 +1335,19 @@ window.guardarPermiso = async () => {
 async function cargarPermisos() {
   // Filtro por empleado: con empleado seleccionado se consultan TODOS sus
   // permisos en el servidor; sin filtro, los últimos 50 como siempre
+  //
+  // El filtro va por EMPLEADO, no por el texto del nombre: un mismo empleado puede
+  // tener permisos guardados con el nombre del reloj ("NAUM") y con el de la ficha
+  // ("NAHUM"). Filtrando por el texto exacto, el permiso de vacaciones del 07/12 de
+  // Nelson no salía en la lista aunque sí contaba en la planilla.
   const filtroNombre = document.getElementById('filtro-perm-empleado')?.value || ''
   let q = getSb().from('permisos_empleados').select('*').order('fecha', { ascending: false })
-  q = filtroNombre ? q.eq('empleado_nombre', filtroNombre).limit(300) : q.limit(50)
+  if (!filtroNombre) q = q.limit(50)
+  else if (filtroNombre.startsWith('n:')) q = q.eq('empleado_nombre', filtroNombre.slice(2)).limit(300)
+  else {
+    const noms = (_permGrupos[filtroNombre] || []).map(n => '"' + n.replace(/"/g, '\\"') + '"')
+    q = q.or(`empleado_id.eq.${filtroNombre}${noms.length ? ',empleado_nombre.in.(' + noms.join(',') + ')' : ''}`).limit(300)
+  }
   const { data } = await q
 
   const tbody = document.getElementById('tbody-permisos')
@@ -1361,6 +1385,7 @@ async function cargarPermisos() {
 
 // Inyecta (una sola vez) el selector de empleado arriba de la tabla de permisos
 // y lo puebla con los nombres que tienen permisos presentados
+let _permGrupos = {}   // clave del filtro (empleado_id o 'n:'+nombre) → nombres con que se guardaron sus permisos
 async function _ensureFiltroPermisos(seleccionado) {
   let sel = document.getElementById('filtro-perm-empleado')
   if (!sel) {
@@ -1375,11 +1400,24 @@ async function _ensureFiltroPermisos(seleccionado) {
     tabla.parentNode.insertBefore(cont, tabla)
     sel = document.getElementById('filtro-perm-empleado')
   }
-  const { data: noms } = await getSb().from('permisos_empleados').select('empleado_nombre').eq('eliminado', false).limit(2000)
-  const unicos = [...new Set((noms || []).map(x => (x.empleado_nombre || '').trim()).filter(Boolean))].sort()
+  const { data: noms } = await getSb().from('permisos_empleados').select('empleado_id, empleado_nombre').eq('eliminado', false).limit(5000)
+  // Un renglón por empleado (empleado_id). Los permisos viejos sin id se agrupan
+  // por nombre; si ese nombre ya pertenece a un empleado con id, se suman a él.
+  const idPorNombre = {}
+  for (const x of (noms || [])) { const n = (x.empleado_nombre || '').trim(); if (x.empleado_id && n) idPorNombre[n] = x.empleado_id }
+  const grupos = {}
+  for (const x of (noms || [])) {
+    const n = (x.empleado_nombre || '').trim(); if (!n) continue
+    const k = x.empleado_id || idPorNombre[n] || ('n:' + n)
+    ;(grupos[k] = grupos[k] || new Set()).add(n)
+  }
+  _permGrupos = {}
+  for (const k in grupos) _permGrupos[k] = [...grupos[k]]
+  const opciones = Object.entries(_permGrupos).map(([k, ns]) => ({ k, label: ns.sort().join(' / ') })).sort((a, b) => a.label.localeCompare(b.label))
   const val = seleccionado || ''
-  sel.innerHTML = `<option value="">Todos (${unicos.length} empleados con permisos)</option>` +
-    unicos.map(n => `<option value="${n.replace(/"/g, '&quot;')}"${n === val ? ' selected' : ''}>${n}</option>`).join('')
+  const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+  sel.innerHTML = `<option value="">Todos (${opciones.length} empleados con permisos)</option>` +
+    opciones.map(o => `<option value="${esc(o.k)}"${o.k === val ? ' selected' : ''}>${esc(o.label)}</option>`).join('')
 }
 window._onFiltroPermisos = () => cargarPermisos()
 
@@ -2014,6 +2052,8 @@ window.procesarRelojOnline = async () => {
   const { data: mapas } = await sb.from('reloj_empleados').select('pin, empleado_id, empleado_nombre, activo')
   const mapaPin = {}
   for (const r of (mapas || [])) if (r.activo !== false && r.empleado_nombre) mapaPin[String(r.pin)] = r.empleado_nombre
+  _idRelojPorNombre = {}
+  for (const r of (mapas || [])) if (r.activo !== false && r.empleado_nombre && r.empleado_id) _idRelojPorNombre[_normNombre(r.empleado_nombre)] = r.empleado_id
 
   // Marcaciones del rango (paginado)
   let marc = []
