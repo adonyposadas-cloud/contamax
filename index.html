@@ -2951,11 +2951,16 @@
                 <th>Financiado</th>
                 <th style="text-align:right">Saldo préstamo</th>
                 <th>Placa</th>
+                <th style="min-width:150px">
+                  <select id="ut-filtro-aseg" onchange="filtrarUnidades()" title="Filtrar por aseguradora" style="background:transparent;border:0.5px solid var(--border);border-radius:6px;padding:3px 6px;color:inherit;font:inherit;font-size:10px;letter-spacing:inherit;text-transform:uppercase;cursor:pointer;outline:none;max-width:170px">
+                    <option value="">Aseguradora ▾</option>
+                  </select>
+                </th>
                 <th style="width:70px;text-align:center">Acc.</th>
               </tr>
             </thead>
             <tbody id="tbody-unidades-taxis">
-              <tr><td colspan="8" style="text-align:center;padding:40px;color:var(--text3)"><div class="spinner"></div></td></tr>
+              <tr><td colspan="9" style="text-align:center;padding:40px;color:var(--text3)"><div class="spinner"></div></td></tr>
             </tbody>
           </table>
         </div>
@@ -3486,6 +3491,11 @@
       <div class="fld">
         <label>Color</label>
         <input type="text" id="nut-color" placeholder="Ej: BLANCO">
+      </div>
+      <div class="fld col-full">
+        <label>Aseguradora</label>
+        <input type="text" id="nut-aseguradora" list="nut-aseguradoras-list" placeholder="Ej: MAPFRE" style="text-transform:uppercase">
+        <datalist id="nut-aseguradoras-list"></datalist>
       </div>
       <div class="fld col-full" style="flex-direction:row;align-items:center;gap:10px">
         <input type="checkbox" id="nut-financiado" style="width:auto;accent-color:var(--red)">
@@ -4028,7 +4038,7 @@
 </div>
 
 <script src="js/foco.js?v=20261127a"></script>
-<script type="module" src="js/app.js?v=20261216a"></script>
+<script type="module" src="js/app.js?v=20261221a"></script>
 <script type="module" src="js/reportes.js?v=20261204a"></script>
 <script defer src="js/concilia_puente.js?v=20261205a"></script>
 <script defer src="js/gastos_huerfanos.js?v=20261127c"></script>

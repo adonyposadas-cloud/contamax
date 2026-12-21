@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v263-asistencia-cruce-nombres'
+const CACHE_NAME = 'contamax-v264-unidades-aseguradora'
 
 self.addEventListener('install', e => {
   self.skipWaiting()

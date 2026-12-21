@@ -12793,7 +12793,7 @@ let editingUnidadId = null
 
 async function loadUnidadesTaxis() {
   const tbody = document.getElementById('tbody-unidades-taxis')
-  if (tbody) tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:30px"><div class="spinner"></div></td></tr>'
+  if (tbody) tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;padding:30px"><div class="spinner"></div></td></tr>'
 
   // Se bajan TAMBIÉN las dadas de baja. Sin esto quedan invisibles y su número
   // no se puede volver a dar de alta: el alta choca con el único de registro y
@@ -12802,7 +12802,7 @@ async function loadUnidadesTaxis() {
   // igual que siempre mientras nadie lo cambie.
   const { data, error } = await sb.from('unidades_taxis').select('*').order('registro')
   if (error) {
-    if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--red);padding:30px">${error.message}</td></tr>`
+    if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--red);padding:30px">${error.message}</td></tr>`
     return
   }
   allUnidades = data || []
@@ -12813,6 +12813,7 @@ async function loadUnidadesTaxis() {
     const props = [...new Set(allUnidades.map(u => u.propietario))].sort()
     propSelect.innerHTML = '<option value="">Todos los propietarios</option>' + props.map(p => `<option value="${p}">${p}</option>`).join('')
   }
+  _poblarAseguradoras()
 
   // Stats: solo las ACTIVAS. Las tarjetas son el inventario en operación, no el
   // histórico, y los números tienen que seguir dando lo mismo que antes.
@@ -12832,20 +12833,54 @@ async function loadUnidadesTaxis() {
 }
 window.loadUnidadesTaxis = loadUnidadesTaxis
 
+// Aseguradoras: el filtro va en el título de la columna y la lista del modal
+// sugiere los nombres ya usados, para no escribir la misma con otra ortografía.
+function _poblarAseguradoras() {
+  const nombres = [...new Set(allUnidades.map(u => (u.aseguradora || '').trim()).filter(Boolean))].sort()
+  const sel = document.getElementById('ut-filtro-aseg')
+  if (sel) {
+    const prev = sel.value
+    const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+    sel.innerHTML = '<option value="">Aseguradora ▾</option><option value="__sin__">— Sin aseguradora</option>' +
+      nombres.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')
+    if ([...sel.options].some(o => o.value === prev)) sel.value = prev
+  }
+  const dl = document.getElementById('nut-aseguradoras-list')
+  if (dl) dl.innerHTML = nombres.map(n => `<option value="${n.replace(/"/g, '&quot;')}">`).join('')
+}
+
+// Clic en la celda de aseguradora (solo Super Admin): cambiarla sin abrir el modal.
+window.editarAseguradoraUnidad = async (id) => {
+  const u = allUnidades.find(x => x.id === id)
+  if (!u) return
+  const nuevo = prompt(`Aseguradora de la unidad #${u.registro}\n(dejar vacío para quitarla)`, u.aseguradora || '')
+  if (nuevo === null) return
+  const valor = nuevo.trim().toUpperCase() || null
+  const { error } = await sb.from('unidades_taxis').update({ aseguradora: valor }).eq('id', id)
+  if (error) { toast('Error: ' + error.message, 'error'); return }
+  u.aseguradora = valor
+  _poblarAseguradoras()
+  filtrarUnidades()
+  toast(`Unidad #${u.registro}: ${valor || 'sin aseguradora'} ✓`, 'success')
+}
+
 window.filtrarUnidades = () => {
   const term = (document.getElementById('ut-buscar')?.value || '').toLowerCase().trim()
   const propFilter = document.getElementById('ut-filtro-prop')?.value || ''
   const modFilter = document.getElementById('ut-filtro-mod')?.value || ''
   const finFilter = document.getElementById('ut-filtro-fin')?.value || ''
   const estFilter = document.getElementById('ut-filtro-estado')?.value || 'activas'
+  const asegFilter = document.getElementById('ut-filtro-aseg')?.value || ''
 
   const coincide = (u) => {
     if (propFilter && u.propietario !== propFilter) return false
     if (modFilter && u.modalidad !== modFilter) return false
     if (finFilter === 'true' && !u.financiado) return false
     if (finFilter === 'false' && u.financiado) return false
+    if (asegFilter === '__sin__' && (u.aseguradora || '').trim()) return false
+    if (asegFilter && asegFilter !== '__sin__' && (u.aseguradora || '').trim() !== asegFilter) return false
     if (term) {
-      const searchable = `${u.registro} ${u.propietario} ${u.motorista || ''} ${u.placa || ''} ${u.marca || ''} ${u.modalidad}`.toLowerCase()
+      const searchable = `${u.registro} ${u.propietario} ${u.motorista || ''} ${u.placa || ''} ${u.marca || ''} ${u.modalidad} ${u.aseguradora || ''}`.toLowerCase()
       return searchable.includes(term)
     }
     return true
@@ -12868,7 +12903,7 @@ function renderUnidadesTable() {
     const aviso = n
       ? `<div style="margin-top:10px;font-size:12px;color:var(--gold,#d9a441)">Hay ${n} que ${n === 1 ? 'coincide pero está dada' : 'coinciden pero están dadas'} de baja. Poné el filtro de estado en «De baja» o «Todas» para ${n === 1 ? 'verla' : 'verlas'}.</div>`
       : ''
-    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:40px;color:var(--text3)">No se encontraron unidades${aviso}</td></tr>`
+    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:40px;color:var(--text3)">No se encontraron unidades${aviso}</td></tr>`
     return
   }
   const fmtD = (v) => (v || 0).toLocaleString('es-HN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -12883,6 +12918,7 @@ function renderUnidadesTable() {
       <td>${u.financiado ? '<span class="badge badge-red" style="font-size:10px">FINANCIADO</span>' : '<span style="color:var(--text3);font-size:11px">—</span>'}</td>
       <td style="text-align:right;font-family:var(--mono);font-size:13px">${u.financiado && u.saldo_prestamo ? 'L. ' + fmtD(u.saldo_prestamo) : '<span style="color:var(--text3)">—</span>'}</td>
       <td style="font-family:var(--mono);font-size:12px;color:var(--text3)">${u.placa || '—'}</td>
+      <td style="font-size:12px${esSA ? ';cursor:text' : ''}" ${esSA ? `onclick="event.stopPropagation();editarAseguradoraUnidad('${u.id}')" title="Clic para cambiar la aseguradora"` : ''}>${u.aseguradora ? `<span class="badge badge-blue" style="font-size:10px">${String(u.aseguradora).replace(/</g, '&lt;')}</span>` : '<span style="color:var(--text3)">—</span>'}</td>
       <td style="text-align:center" onclick="event.stopPropagation()">
         ${esSA ? `
           <button onclick="editarUnidad('${u.id}')" style="background:none;border:none;cursor:pointer;font-size:13px;padding:4px" title="Editar"><svg class=ico aria-hidden=true><use href=#i-edit></use></svg></button>
@@ -12905,7 +12941,7 @@ window.openModalUnidad = () => {
   editingUnidadId = null
   document.getElementById('modal-unidad-title').textContent = '🚕 Nueva unidad'
   document.getElementById('btn-guardar-unidad').textContent = 'Guardar unidad'
-  ;['nut-registro','nut-motorista','nut-placa','nut-marca','nut-anio','nut-color','nut-saldo','nut-tasa','nut-gps','nut-seguro','nut-admin','nut-notas'].forEach(id => {
+  ;['nut-registro','nut-motorista','nut-placa','nut-marca','nut-anio','nut-color','nut-aseguradora','nut-saldo','nut-tasa','nut-gps','nut-seguro','nut-admin','nut-notas'].forEach(id => {
     const el = document.getElementById(id); if (el) el.value = ''
   })
   document.getElementById('nut-registro').disabled = false
@@ -12932,6 +12968,7 @@ window.editarUnidad = (id) => {
   document.getElementById('nut-marca').value = u.marca || ''
   document.getElementById('nut-anio').value = u.anio || ''
   document.getElementById('nut-color').value = u.color || ''
+  document.getElementById('nut-aseguradora').value = u.aseguradora || ''
   document.getElementById('nut-financiado').checked = u.financiado
   document.getElementById('nut-campos-fin').style.display = u.financiado ? 'block' : 'none'
   document.getElementById('nut-saldo').value = u.saldo_prestamo || ''
@@ -12953,6 +12990,7 @@ window.guardarUnidad = async () => {
   const marca = document.getElementById('nut-marca').value.trim().toUpperCase()
   const anio = parseInt(document.getElementById('nut-anio').value) || 0
   const color = document.getElementById('nut-color').value.trim().toUpperCase()
+  const aseguradora = document.getElementById('nut-aseguradora').value.trim().toUpperCase() || null
   const financiado = document.getElementById('nut-financiado').checked
   const saldo = parseFloat(document.getElementById('nut-saldo').value) || 0
   const tasa = parseFloat(document.getElementById('nut-tasa').value) || 0
@@ -12968,7 +13006,7 @@ window.guardarUnidad = async () => {
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'
 
   const payload = {
-    registro, modalidad, propietario, motorista, placa, marca, anio, color,
+    registro, modalidad, propietario, motorista, placa, marca, anio, color, aseguradora,
     financiado, saldo_prestamo: saldo, tasa_interes: tasa,
     cuota_gps: gps, cuota_seguro: seguro, cuota_administracion: admin,
     centro_costo: 'TAXIS', notas, activo: true
