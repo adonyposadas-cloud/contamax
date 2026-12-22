@@ -14,3 +14,6 @@ Thumbs.db
 
 # Node (if added later)
 node_modules/
+
+# Conector local de Claude Code a Supabase (cada uno autoriza el suyo)
+.mcp.json
