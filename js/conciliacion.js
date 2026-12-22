@@ -324,10 +324,22 @@
         }
       }
 
-      for (const { gid, mk } of pendientes) {
-        const b = banco.find(x => x._match === null && !x._tomado &&
-          x.fecha === mk.mov_fecha && Math.abs(x.monto - Number(mk.mov_monto)) <= 0.01 &&
-          x.tipo === mk.mov_tipo)
+      // Sin referencia: por fecha + monto. Primero el MISMO día; recién después ±1
+      // día, para lo que siga suelto. El BAC pasa al día siguiente los depósitos
+      // hechos tarde en la noche (10 p. m.), así que la marca puede tener un día de
+      // diferencia con el extracto. Va en una segunda vuelta para que un ±1 no le
+      // gane un depósito a otra marca que lo tenía en su fecha exacta.
+      // (Las que tienen referencia ya cruzaron arriba sin mirar la fecha.)
+      const casaMonto = (x, mk) => x._match === null && !x._tomado &&
+        Math.abs(x.monto - Number(mk.mov_monto)) <= 0.01 && x.tipo === mk.mov_tipo
+      const sinDia = []
+      for (const p of pendientes) {
+        const b = banco.find(x => casaMonto(x, p.mk) && x.fecha === p.mk.mov_fecha)
+        if (b) { b._tomado = true; asignados[p.gid].push(b) }
+        else sinDia.push(p)
+      }
+      for (const { gid, mk } of sinDia) {
+        const b = mk.mov_fecha && banco.find(x => casaMonto(x, mk) && x.fecha && diasEntre(x.fecha, mk.mov_fecha) <= 1)
         if (b) { b._tomado = true; asignados[gid].push(b) }
         else faltantesPorG[gid].push(mk)   // estaba conciliado, hoy no está en el extracto
       }
@@ -469,11 +481,25 @@
 
   // Carga las marcas de conciliación guardadas para una cuenta y período
   async function cargarMarcas(cuentaCodigo, desde, hasta) {
+    // PAGINADO. Supabase devuelve como máximo 1,000 filas por consulta y sin avisar.
+    // Con dos meses de una cuenta de taxis (30-40 depósitos por día) se pasa de
+    // 1,000: llegaban solo las primeras, y los grupos cuyas marcas quedaban fuera
+    // desaparecían en silencio —sus partidas a "Solo en el libro" y sus depósitos a
+    // "Solo en banco"— o salían como "grupo incompleto" con marcas perdidas que en
+    // realidad estaban guardadas. Se ordena por id para que las páginas no se
+    // pisen, y un error corta la conciliación en vez de seguir con marcas a medias.
     const sb = getSb()
-    const { data } = await sb.from('conciliacion_marcas')
-      .select('*').eq('cuenta_codigo', cuentaCodigo)
-      .gte('mov_fecha', desde).lte('mov_fecha', hasta)
-    return data || []
+    const todas = [], size = 1000
+    for (let from = 0; ; from += size) {
+      const { data, error } = await sb.from('conciliacion_marcas')
+        .select('*').eq('cuenta_codigo', cuentaCodigo)
+        .gte('mov_fecha', desde).lte('mov_fecha', hasta)
+        .order('id').range(from, from + size - 1)
+      if (error) throw new Error('No se pudieron leer las marcas guardadas: ' + error.message)
+      todas.push(...(data || []))
+      if (!data || data.length < size) break
+    }
+    return todas
   }
 
   // ──────────────────────────────────────────────────────────

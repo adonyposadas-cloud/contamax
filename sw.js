@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v264-unidades-aseguradora'
+const CACHE_NAME = 'contamax-v265-conciliacion-marcas-paginadas'
 
 self.addEventListener('install', e => {
   self.skipWaiting()
