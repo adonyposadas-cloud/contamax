@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v266-contab-empresa-consulta'
+const CACHE_NAME = 'contamax-v267-contab-empresa-privados'
 
 self.addEventListener('install', e => {
   self.skipWaiting()

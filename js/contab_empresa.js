@@ -52,8 +52,11 @@
   }
 
   // Empresas = centros que no reportan dentro de otro. La por defecto va primero.
+  // Las contabilidades personales (centros privados) solo las ve el Super Admin
+  // real; la base también lo exige (contab_empresa_libro).
   function empresas() {
-    const todos = (window._todosLosCentros?.() || []).filter(c => !c.empresa_id)
+    const esSuper = (perfil()._rolReal || perfil().rol) === 'super_admin'
+    const todos = (window._todosLosCentros?.() || []).filter(c => !c.empresa_id && (esSuper || !c.privado))
     return todos.sort((a, b) => (b.es_empresa_defecto ? 1 : 0) - (a.es_empresa_defecto ? 1 : 0) || String(a.nombre).localeCompare(b.nombre))
   }
 
