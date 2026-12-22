@@ -112,6 +112,10 @@ async function initSession(user) {
     .single()
   currentProfile = profile
   if (!profile) {
+    // El usuario de CONSULTA no puede leer la tabla usuarios (la base se lo
+    // niega a propósito): su perfil llega por una función propia.
+    const { data: perfilC } = await sb.rpc('contab_mi_perfil')
+    if (perfilC && perfilC.rol === 'consulta') { await initSesionConsulta(perfilC); return }
     await sb.auth.signOut()
     hideOverlay()
     showScreen('login-screen')
@@ -192,19 +196,53 @@ async function initSession(user) {
   window.initSolicitudesBadge?.()
 }
 
+// ── SESIÓN DE CONSULTA (externo: contabilidad de UNA empresa) ──
+// No pasa por setupUI ni carga empresas, catálogo, badges ni bitácora: la base
+// le niega todo eso. Ve un solo ítem de menú, el libro diario de su empresa,
+// y los datos le llegan ya resumidos desde contab_empresa_partidas.
+async function initSesionConsulta(perfil) {
+  if (perfil.activo === false || !perfil.centro_costo_id) {
+    await sb.auth.signOut()
+    currentProfile = null
+    hideOverlay()
+    showScreen('login-screen')
+    const b = document.getElementById('btn-login'); if (b) b.disabled = false
+    const l = document.getElementById('login-label'); if (l) l.textContent = 'Ingresar al sistema'
+    const msg = perfil.activo === false ? 'Tu usuario está desactivado. Contacta al administrador.'
+                                        : 'Tu usuario no tiene empresa asignada. Contacta al administrador.'
+    const err = document.getElementById('login-error')
+    if (err) showError(err, msg); else toast(msg, 'error')
+    return
+  }
+  currentProfile = { ...perfil, _rolReal: 'consulta' }
+  const initials = String(perfil.nombre || '?').split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase()
+  document.getElementById('top-avatar').textContent = initials
+  document.getElementById('top-name').textContent = String(perfil.nombre || '').split(' ').slice(0, 2).join(' ')
+  document.getElementById('top-role').textContent = 'Consulta · ' + (perfil.empresa || '')
+  // Menú: solo "Libro por empresa", dentro de Contabilidad.
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('hidden', el.id !== 'nav-contab-empresa'))
+  document.querySelectorAll('.sidebar-section').forEach(el => el.classList.toggle('hidden', el.id !== 'section-contab'))
+  document.getElementById('contab-items')?.classList.remove('collapsed')
+  document.getElementById('arrow-contab-items')?.classList.remove('collapsed')
+  window._navVisibles = ['nav-contab-empresa']
+  hideOverlay()
+  showScreen('main-screen')
+  showView('contab-empresa', 'Contabilidad · ' + (perfil.empresa || ''))
+}
+
 function setupUI() {
   const p = currentProfile
   const initials = p.nombre.split(' ').map(w => w[0]).slice(0,2).join('').toUpperCase()
   document.getElementById('top-avatar').textContent = initials
   document.getElementById('top-name').textContent = p.nombre.split(' ').slice(0,2).join(' ')
-  const roleLabels = { super_admin:'Super Admin', admin:'Admin', contador:'Contador', aux_contable:'Aux. Contable', compras:'Compras', contador_fiscal:'Contador Fiscal', mecanico:'Mecánico', cafeteria:'Cafetería', cafeteria_punto:'Punto de venta', vendedor_ruta:'Vendedor de ruta' }
+  const roleLabels = { super_admin:'Super Admin', admin:'Admin', contador:'Contador', aux_contable:'Aux. Contable', compras:'Compras', contador_fiscal:'Contador Fiscal', mecanico:'Mecánico', cafeteria:'Cafetería', cafeteria_punto:'Punto de venta', vendedor_ruta:'Vendedor de ruta', consulta:'Consulta' }
   document.getElementById('top-role').textContent = roleLabels[p._rolReal || p.rol] || p._rolReal || p.rol
 
   // ── PERMISOS POR ROL ──
   // Definir qué nav-items ve cada rol
   const permisos = {
-    super_admin: ['nav-usuarios', 'nav-compras', 'nav-pendientes', 'nav-caja', 'nav-caja-chica', 'nav-cxp', 'nav-cuentas-cobrar', 'nav-aprobaciones', 'nav-vehiculos', 'nav-catalogo', 'nav-tipos-origen', 'nav-partidas', 'nav-importar', 'nav-importar-compras', 'nav-importar-costos', 'nav-importar-trucha', 'nav-importar-fact-taxis', 'nav-importar-taxis', 'nav-partidas-taxis', 'nav-unidades-taxis', 'nav-financiamiento', 'nav-cierre-recibos', 'nav-revision-taxis', 'nav-timers-taxis', 'nav-concilia-taxis', 'nav-conciliacion', 'nav-auxiliar', 'nav-balance-comp', 'nav-saldos-cuentas', 'nav-balance-general', 'nav-estado-resultados', 'nav-cierre-diario', 'nav-rentabilidad-taxis', 'nav-empleados', 'nav-planilla', 'nav-prestamos-emp', 'nav-asistencia', 'nav-config-planilla', 'nav-actividad', 'nav-declaracion-isv', 'nav-export-fiscal', 'nav-conciliacion-puente', 'nav-proveedores', 'nav-verif-compras', 'nav-gastos-huerfanos', 'nav-rangos-ventas', 'nav-yonker', 'nav-vacaciones', 'nav-comisiones-pago', 'nav-jefe-pista', 'nav-cotizador', 'nav-estados-fisicos', 'nav-mecanico', 'nav-ef-ihtt', 'nav-precios', 'nav-checklist-config', 'nav-comisiones-dash', 'nav-cafeteria', 'nav-prospectos'],
-    contador:    ['nav-compras', 'nav-pendientes', 'nav-aprobaciones', 'nav-vehiculos', 'nav-catalogo', 'nav-partidas', 'nav-importar', 'nav-importar-compras', 'nav-importar-costos', 'nav-importar-trucha', 'nav-importar-fact-taxis', 'nav-importar-taxis', 'nav-partidas-taxis', 'nav-unidades-taxis', 'nav-caja-chica', 'nav-cierre-recibos', 'nav-revision-taxis', 'nav-timers-taxis', 'rtx-tab-dash', 'rtx-tab-mot', 'rtx-tab-km', 'rtx-tab-hist', 'nav-concilia-taxis', 'nav-conciliacion', 'nav-auxiliar', 'nav-balance-comp', 'nav-saldos-cuentas', 'nav-balance-general', 'nav-estado-resultados', 'nav-cierre-diario', 'nav-rentabilidad-taxis', 'nav-empleados', 'nav-planilla', 'nav-prestamos-emp', 'nav-asistencia', 'nav-conciliacion-puente', 'nav-proveedores', 'nav-verif-compras', 'nav-gastos-huerfanos', 'nav-rangos-ventas', 'nav-vacaciones', 'nav-comisiones-pago', 'nav-declaracion-isv'],
+    super_admin: ['nav-usuarios', 'nav-compras', 'nav-pendientes', 'nav-caja', 'nav-caja-chica', 'nav-cxp', 'nav-cuentas-cobrar', 'nav-aprobaciones', 'nav-vehiculos', 'nav-catalogo', 'nav-tipos-origen', 'nav-partidas', 'nav-contab-empresa', 'nav-importar', 'nav-importar-compras', 'nav-importar-costos', 'nav-importar-trucha', 'nav-importar-fact-taxis', 'nav-importar-taxis', 'nav-partidas-taxis', 'nav-unidades-taxis', 'nav-financiamiento', 'nav-cierre-recibos', 'nav-revision-taxis', 'nav-timers-taxis', 'nav-concilia-taxis', 'nav-conciliacion', 'nav-auxiliar', 'nav-balance-comp', 'nav-saldos-cuentas', 'nav-balance-general', 'nav-estado-resultados', 'nav-cierre-diario', 'nav-rentabilidad-taxis', 'nav-empleados', 'nav-planilla', 'nav-prestamos-emp', 'nav-asistencia', 'nav-config-planilla', 'nav-actividad', 'nav-declaracion-isv', 'nav-export-fiscal', 'nav-conciliacion-puente', 'nav-proveedores', 'nav-verif-compras', 'nav-gastos-huerfanos', 'nav-rangos-ventas', 'nav-yonker', 'nav-vacaciones', 'nav-comisiones-pago', 'nav-jefe-pista', 'nav-cotizador', 'nav-estados-fisicos', 'nav-mecanico', 'nav-ef-ihtt', 'nav-precios', 'nav-checklist-config', 'nav-comisiones-dash', 'nav-cafeteria', 'nav-prospectos'],
+    contador:    ['nav-compras', 'nav-pendientes', 'nav-aprobaciones', 'nav-vehiculos', 'nav-catalogo', 'nav-partidas', 'nav-contab-empresa', 'nav-importar', 'nav-importar-compras', 'nav-importar-costos', 'nav-importar-trucha', 'nav-importar-fact-taxis', 'nav-importar-taxis', 'nav-partidas-taxis', 'nav-unidades-taxis', 'nav-caja-chica', 'nav-cierre-recibos', 'nav-revision-taxis', 'nav-timers-taxis', 'rtx-tab-dash', 'rtx-tab-mot', 'rtx-tab-km', 'rtx-tab-hist', 'nav-concilia-taxis', 'nav-conciliacion', 'nav-auxiliar', 'nav-balance-comp', 'nav-saldos-cuentas', 'nav-balance-general', 'nav-estado-resultados', 'nav-cierre-diario', 'nav-rentabilidad-taxis', 'nav-empleados', 'nav-planilla', 'nav-prestamos-emp', 'nav-asistencia', 'nav-conciliacion-puente', 'nav-proveedores', 'nav-verif-compras', 'nav-gastos-huerfanos', 'nav-rangos-ventas', 'nav-vacaciones', 'nav-comisiones-pago', 'nav-declaracion-isv'],
     aux_contable:['nav-compras', 'nav-pendientes', 'nav-vehiculos', 'nav-catalogo', 'nav-partidas', 'nav-importar', 'nav-importar-compras', 'nav-importar-costos', 'nav-importar-trucha', 'nav-caja-chica', 'nav-cxp', 'nav-auxiliar', 'nav-balance-comp', 'nav-saldos-cuentas', 'nav-balance-general', 'nav-conciliacion-puente', 'nav-proveedores', 'nav-verif-compras', 'nav-revision-taxis', 'rtx-tab-dash', 'rtx-tab-mot', 'rtx-tab-km', 'rtx-tab-hist'],
     compras:     ['nav-compras', 'nav-pendientes', 'nav-vehiculos', 'nav-jefe-pista'],
     contador_fiscal: ['nav-declaracion-isv'],
@@ -241,7 +279,11 @@ function setupUI() {
     cafeteria_punto: ['nav-cafeteria'],
 
     // Vendedor que sale a ruta: solo levanta talleres y registra visitas.
-    vendedor_ruta: ['nav-prospectos']
+    vendedor_ruta: ['nav-prospectos'],
+
+    // Externo de solo consulta: el libro diario de SU empresa y nada más. La base
+    // lo respalda (contab_check_request + candado en cada tabla).
+    consulta: ['nav-contab-empresa']
   }
   // Rol "admin": plantilla = TODO (navs + pestañas), para que al elegirlo se premarque
   // todo y puedas destildar lo que no querés que vea.
@@ -443,6 +485,7 @@ window.showView = (id, label) => {
   if (id === 'boletas-compra') window.initBoletasCompra?.()
   if (id === 'timers-taxis') window.initTimersTaxis?.()
   if (id === 'conciliacion' && window.initConciliacion) window.initConciliacion()
+  if (id === 'contab-empresa') window.initContabEmpresa?.()
   if (id === 'concilia-taxis' && window.initConciliaTaxis) window.initConciliaTaxis()
   if (id === 'conciliacion-puente' && window.initConciliaPuente) window.initConciliaPuente()
   if (id === 'gastos-huerfanos' && window.initGastosHuerfanos) window.initGastosHuerfanos()
@@ -622,7 +665,7 @@ window.eliminarTipoOrigen = async (id, nombre) => {
 
 // ── USUARIOS ──
 const USR_ROLE_BADGE = { super_admin:'badge-gold', admin:'badge-gold', contador:'badge-blue', aux_contable:'badge-green', compras:'badge-amber', contador_fiscal:'badge-blue', caja:'badge-amber', mecanico:'badge-green' }
-const USR_ROLE_LABEL = { super_admin:'Super Admin', admin:'Admin', contador:'Contador', aux_contable:'Aux. Contable', compras:'Compras', contador_fiscal:'Contador Fiscal', caja:'Caja', mecanico:'Mecánico' }
+const USR_ROLE_LABEL = { super_admin:'Super Admin', admin:'Admin', contador:'Contador', aux_contable:'Aux. Contable', compras:'Compras', contador_fiscal:'Contador Fiscal', caja:'Caja', mecanico:'Mecánico', consulta:'Consulta' }
 
 async function loadUsuarios() {
   const tbody = document.getElementById('tbody-usuarios')
@@ -726,7 +769,10 @@ const MODULOS_CATALOGO = [
   ]},
   { grupo: 'Contabilidad', items: [
     ['nav-catalogo', 'Catálogo de cuentas'], ['nav-partidas', 'Partidas'], ['nav-tipos-origen', 'Tipos de origen'],
-    ['nav-proveedores', 'Proveedores'], ['nav-verif-compras', 'Verificar compras']
+    ['nav-proveedores', 'Proveedores'], ['nav-verif-compras', 'Verificar compras'],
+    ['nav-contab-empresa', 'Contabilidad por empresa'],
+    ['perm-aprobar-partidas', '— Partidas: puede aprobar (Aux. Contable: sus ediciones no vuelven a borrador)'],
+    ['perm-borrador-caja', '— Partidas: guardar egresos de Caja General como borrador (sin aprobar)']
   ]},
   { grupo: 'Importaciones', items: [
     ['nav-importar', 'Ventas Alpha'], ['nav-importar-compras', 'Compras Alpha'], ['nav-importar-costos', 'Costos Alpha'], ['nav-importar-trucha', 'Créditos Trucha'],
@@ -953,6 +999,7 @@ window.guardarEdicionUsuario = async () => {
   const solo_sus_partidas = !!document.getElementById('eu-solo-partidas')?.checked
 
   if (!nombre) { showError(err, 'El nombre es obligatorio'); return }
+  if (rol === 'consulta' && !centro_costo_id) { showError(err, 'Un usuario de Consulta necesita su empresa: es la única contabilidad que va a poder ver.'); return }
   if (newPass && newPass.length < 8) { showError(err, 'La contraseña debe tener al menos 8 caracteres'); return }
 
   const btn = document.getElementById('btn-guardar-usuario')
@@ -1020,6 +1067,7 @@ window.crearUsuario = async () => {
   const solo_sus_partidas = !!document.getElementById('nu-solo-partidas')?.checked
   const err = document.getElementById('modal-error')
   if (!nombre || !email || !pass) { showError(err, 'Completa todos los campos'); return }
+  if (rol === 'consulta' && !centro_costo_id) { showError(err, 'Un usuario de Consulta necesita su empresa: es la única contabilidad que va a poder ver.'); return }
   if (pass.length < 8) { showError(err, 'La contraseña debe tener al menos 8 caracteres'); return }
   const btn = document.getElementById('btn-crear-usuario')
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'
@@ -3469,7 +3517,7 @@ window.agregarLineaTarjeta = (codigo, descripcion) => {
 window.removeLinea = (id) => {
   const l = partidaLineas.find(x => x.id === id)
   // No permitir eliminar línea de caja a usuarios no super_admin
-  if (l && esCuentaCaja(l.cuenta_codigo) && currentProfile?.rol !== 'super_admin') {
+  if (l && esCuentaCaja(l.cuenta_codigo) && currentProfile?.rol !== 'super_admin' && !(l.cuenta_codigo !== CUENTA_CAJA_CHICA && puedeBorradorCaja())) {
     toast('Solo Super Admin puede eliminar líneas de Caja General', 'error')
     return
   }
@@ -3949,7 +3997,8 @@ function renderLineas() {
     // ── Política de Caja Chica ──
     // Aux. Contable y Contador: control total de caja chica (debe y haber)
     // Otros roles: solo débito en caja chica, haber bloqueado
-    const cajaReadonly = esCaja && !esSuperAdmin && !(esCajaChica && esDuenoCajaChica) && l._fromDB
+    const borradorCaja = esCaja && !esCajaChica && puedeBorradorCaja()
+    const cajaReadonly = esCaja && !esSuperAdmin && !(esCajaChica && esDuenoCajaChica) && l._fromDB && !borradorCaja
 
     let debeInput, haberInput
 
@@ -3977,6 +4026,14 @@ function renderLineas() {
             oninput="setHaber(${l.id},this.value)" onfocus="pnCrudo(this)" onblur="pnFormatear(this)" style="text-align:right;font-family:var(--mono);flex:1">
           <button onclick="openCajaHaber(${l.id})" title="Contar billetes" style="width:28px;height:28px;border-radius:6px;border:0.5px solid var(--red);background:transparent;color:var(--red);cursor:pointer;font-size:13px;flex-shrink:0"><svg class=ico aria-hidden=true><use href=#i-cash></use></svg></button>
         </div>`
+    } else if (borradorCaja) {
+      // Con permiso de borrador de caja: puede escribir ingreso y egreso, sin conteo de
+      // billetes. La partida solo se puede guardar como borrador; la aprueba el Super Admin.
+      debeInput = `<input type="text" inputmode="decimal" value="${debeVal}" placeholder="0.00"
+          oninput="setDebe(${l.id},this.value)" onfocus="pnCrudo(this)" onblur="pnFormatear(this)" style="text-align:right;font-family:var(--mono)">`
+      haberInput = `<input type="text" inputmode="decimal" value="${haberVal}" placeholder="0.00"
+          oninput="setHaber(${l.id},this.value)" onfocus="pnCrudo(this)" onblur="pnFormatear(this)" style="text-align:right;font-family:var(--mono)"
+          title="Egreso de caja: se guarda como borrador y lo aprueba el Super Admin">`
     } else if (esCaja && cajaReadonly) {
       // Otros roles editando partida existente con caja: solo lectura
       debeInput = `<input type="text" value="${debeVal}" placeholder="0.00" disabled
@@ -4106,7 +4163,7 @@ window.setHaber = (id, val) => {
   const l = partidaLineas.find(x => x.id === id)
   if (!l) return
   // Bloquear egreso de caja para no super_admin
-  if (esCuentaCaja(l.cuenta_codigo) && currentProfile?.rol !== 'super_admin') {
+  if (esCuentaCaja(l.cuenta_codigo) && currentProfile?.rol !== 'super_admin' && !(l.cuenta_codigo !== CUENTA_CAJA_CHICA && puedeBorradorCaja())) {
     toast('Solo Super Admin puede registrar egresos de Caja General', 'error')
     renderLineas()
     return
@@ -4561,8 +4618,13 @@ window.guardarPartida = async (estado) => {
   // Egreso de Caja General: solo super_admin
   const hayEgresoCajaGeneral = lineasValidas.some(l => lineaAfectaCaja(l) && l.tipo === 'credito' && l.monto > 0 && l.cuenta_codigo !== CUENTA_CAJA_CHICA)
   if (hayEgresoCajaGeneral && !esSuperAdmin) {
-    toast('Solo el Super Admin puede registrar egresos de Caja General (créditos a caja)', 'error')
-    return
+    if (!puedeBorradorCaja()) {
+      toast('Solo el Super Admin puede registrar egresos de Caja General (créditos a caja)', 'error')
+      return
+    }
+    // Con la casilla "guardar egresos de caja como borrador": se guarda, pero nunca aprobada.
+    if (estado === 'aprobada') toast('Tiene egresos de Caja General: se guarda como BORRADOR. La aprueba el Super Admin.', 'info')
+    estado = 'borrador'
   }
 
   // Egreso de Caja Chica: aux_contable, contador o super_admin
@@ -4635,7 +4697,7 @@ window.guardarPartida = async (estado) => {
       updateData.modificada_por = currentProfile.id
       updateData.modificada_at = new Date().toISOString()
       // Si la partida ya estaba aprobada, pasa a borrador para re-aprobación
-      if (originalPartida?.estado === 'aprobada' && estadoFinal === 'aprobada') {
+      if (originalPartida?.estado === 'aprobada' && estadoFinal === 'aprobada' && !tienePermEspecial('perm-aprobar-partidas')) {
         updateData.estado = 'borrador'
         updateData.aprobada_at = null
         updateData.aprobada_por = null
@@ -5349,6 +5411,26 @@ function puedeVerSensibles() {
 }
 window.esCuentaSensible = esCuentaSensible
 window.puedeVerSensibles = puedeVerSensibles
+
+// ── Permisos especiales por usuario (casillas en Usuarios → Permisos) ──
+// perm-borrador-caja    → puede GUARDAR COMO BORRADOR partidas con egresos de Caja
+//                         General (no aprobarlas: eso sigue siendo del Super Admin).
+// perm-aprobar-partidas → un Aux. Contable puede aprobar: al editar una partida
+//                         aprobada ya no la devuelve a borrador.
+function tienePermEspecial(k) {
+  const p = currentProfile
+  return Array.isArray(p?.permisos_modulos) && p.permisos_modulos.includes(k)
+}
+function partidaEnEdicionAprobada() {
+  if (!editingPartidaId) return false
+  const e = allPartidas.find(p => p.id === editingPartidaId)?.estado
+  return e === 'aprobada' || e === 'pendiente_caja' || e === 'pendiente_anulacion'
+}
+// Borrador de egresos de caja: con la casilla, y nunca sobre una partida ya aprobada
+// (si no, editarla la sacaría de caja al devolverla a borrador).
+function puedeBorradorCaja() {
+  return currentProfile?.rol !== 'super_admin' && tienePermEspecial('perm-borrador-caja') && !partidaEnEdicionAprobada()
+}
 
 function esCuentaCaja(codigo) {
   if (!codigo) return false

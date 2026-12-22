@@ -218,6 +218,9 @@
           <div class="nav-item" id="nav-partidas" onclick="showView('partidas','Partidas contables')">
             <svg class="ico nav-svg" aria-hidden=true><use href=#i-notebook></use></svg>Partidas
           </div>
+          <div class="nav-item" id="nav-contab-empresa" onclick="showView('contab-empresa','Contabilidad por empresa')">
+            <svg class="ico nav-svg" aria-hidden=true><use href=#i-notebook></use></svg>Contabilidad por empresa
+          </div>
           <div class="nav-item" id="nav-tipos-origen" onclick="showView('tipos-origen','Tipos de Origen')">
             <svg class="ico nav-svg" aria-hidden=true><use href=#i-tags></use></svg>Tipos de origen
           </div>
@@ -3336,6 +3339,7 @@
           <option value="cafeteria">Cafetería (administración)</option>
           <option value="cafeteria_punto">Cafetería · Punto de venta</option>
           <option value="vendedor_ruta">Vendedor de ruta (prospección)</option>
+          <option value="consulta">Consulta · contabilidad de una empresa (externo)</option>
         </select>
       </div>
       <!-- Solo aparece si el rol es 'mecanico'. Sin tecnico_id, su comisión no se
@@ -3394,6 +3398,7 @@
           <option value="cafeteria">Cafetería (administración)</option>
           <option value="cafeteria_punto">Cafetería · Punto de venta</option>
           <option value="vendedor_ruta">Vendedor de ruta (prospección)</option>
+          <option value="consulta">Consulta · contabilidad de una empresa (externo)</option>
         </select>
       </div>
       <!-- Solo si el rol es 'mecanico'. Sin tecnico_id la comisión no tiene dueño. -->
@@ -4038,7 +4043,7 @@
 </div>
 
 <script src="js/foco.js?v=20261127a"></script>
-<script type="module" src="js/app.js?v=20261221a"></script>
+<script type="module" src="js/app.js?v=20261222c"></script>
 <script type="module" src="js/reportes.js?v=20261204a"></script>
 <script defer src="js/concilia_puente.js?v=20261205a"></script>
 <script defer src="js/gastos_huerfanos.js?v=20261127c"></script>
@@ -4084,6 +4089,7 @@
 <script defer src="js/estados_fisicos.js?v=20261127a"></script>
 <script defer src="js/tarjetas.js?v=20261128d"></script>
 <script defer src="js/destinos.js?v=20260921t"></script>
+<script defer src="js/contab_empresa.js?v=20261222c"></script>
 
 <!-- MODAL: crear partida desde conciliación (paso 7) -->
 <div class="modal-backdrop" id="modal-cb-partida">

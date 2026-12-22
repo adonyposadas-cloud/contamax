@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v265-conciliacion-marcas-paginadas'
+const CACHE_NAME = 'contamax-v266-contab-empresa-consulta'
 
 self.addEventListener('install', e => {
   self.skipWaiting()
