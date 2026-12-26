@@ -28,7 +28,7 @@ const MONTO_GRANDE_DIA = 1500 // promedio por día de entrega arriba de esto = p
 let unidades = null           // [{ unidad, primera, ultima, dias, total, primerCond, condActual }]
 let inicioSistema = ''
 let cargando = false
-const st = { desde: '', hasta: '', bajaDias: 7, buscar: '', verArranque: false }
+const st = { desde: '', hasta: '', bajaDias: 15, buscar: '', verArranque: false }
 
 function puedeVer() {
   const p = window._currentProfile?.()
@@ -84,7 +84,7 @@ function shell() {
 }
 
 window.rtxAltasSet = (k, v) => {
-  if (k === 'bajaDias') v = parseInt(v, 10) || 7
+  if (k === 'bajaDias') v = parseInt(v, 10) || 15
   st[k] = v
   if (unidades) pintar()
 }
