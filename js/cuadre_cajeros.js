@@ -100,8 +100,12 @@
     const rows = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: null })
     const t0 = (r) => String((r || [])[0] ?? '').trim().toUpperCase()
     const num = (v) => parseFloat(v) || 0
-    const res = { cajero: '', caja: '', pos: {}, posSis: {}, ret: {}, trs: [], ef: null, salidas: [] }
-    const seccion = (titulo) => rows.findIndex(r => t0(r).startsWith(titulo))
+    // De qué negocio es el cierre: "CIERRE DE CAJA — Tecnimax" o "CIERRE DE CAJA — Yonker"
+    const res = { cajero: '', caja: '', centro: /YONKER/.test(t0(rows[0])) ? 'Yonker' : 'Tecnicentro', pos: {}, posSis: {}, ret: {}, trs: [], ef: null, salidas: [] }
+    // Una sección es su título solo en la fila, seguido de su fila de encabezados. Antes bastaba con
+    // que la fila empezara con el título, y el renglón "Salidas de efectivo" del CUADRE DE EFECTIVO
+    // pasaba por la sección: "Total contado" y "Faltante" entraban como movimientos en cero.
+    const seccion = (titulo, cabecera) => rows.findIndex((r, j) => t0(r) === titulo && !(r || []).slice(1).some(v => v != null && v !== '') && t0(rows[j + 1]) === cabecera)
     for (const r of rows) {
       if (t0(r) === 'CAJERO') res.cajero = String(r[1] || '').trim()
       if (t0(r) === 'CAJA' && r[1]) res.caja = String(r[1]).trim()
@@ -109,7 +113,7 @@
       if (t0(r) === 'TOTAL CONTADO') res.ef = num(r[1])
     }
     // TARJETA POR POS: POS | Sistema | Lote | Retenido | Diferencia
-    let i = seccion('TARJETA POR POS')
+    let i = seccion('TARJETA POR POS', 'POS')
     if (i >= 0) for (i += 2; i < rows.length && t0(rows[i]); i++) {
       // "(sin POS)" sin lote: cobros anteriores al selector de POS; el lote se digita a mano
       if (banco(rows[i][0]) === 'OTRO' && !num(rows[i][2])) continue
@@ -122,16 +126,18 @@
       res.pos[b] =r2((res.pos[b] || 0) + num(rows[i][2])); res.posSis[b] = r2((res.posSis[b] || 0) + num(rows[i][1])); res.ret[b] = r2((res.ret[b] || 0) + num(rows[i][3]))
     }
     // TRANSFERENCIAS: Hora | Factura | Cliente | Banco | Quién | Monto (termina en la fila "Total")
-    i = seccion('TRANSFERENCIAS')
+    i = seccion('TRANSFERENCIAS', 'HORA')
     if (i >= 0) for (i += 2; i < rows.length && t0(rows[i]); i++) {
       // Sin columna Banco (Yonker antes del selector), el banco viene en la referencia: "Ref BAC TM / ..."
       const b = rows[i][3] ? banco(rows[i][3]) : banco(rows[i][4])
       const det = [rows[i][2], rows[i][1], rows[i][4]].filter(Boolean).map(x => String(x).trim()).join(' · ')
+      if (!num(rows[i][5])) continue
       res.trs.push({ det, monto: num(rows[i][5]), cta: ctaDefecto('tr_' + b) })
     }
     // SALIDAS DE EFECTIVO: Tipo | Detalle | Referencia | Monto
-    i = seccion('SALIDAS DE EFECTIVO')
+    i = seccion('SALIDAS DE EFECTIVO', 'TIPO')
     if (i >= 0) for (i += 2; i < rows.length && t0(rows[i]); i++) {
+      if (!num(rows[i][3])) continue
       res.salidas.push({ tipo: 'sal', det: [rows[i][0], rows[i][1]].filter(Boolean).join(' · '), monto: num(rows[i][3]) })
     }
     if (!res.cajero || res.ef == null) throw new Error('no parece un cierre de caja (falta Cajero o Total contado)')
@@ -146,6 +152,7 @@
 
   window.cuadreSubirCierres = async (input) => {
     const files = [...(input.files || [])]
+    const tocados = new Set()
     input.value = ''
     for (const f of files) {
       try {
@@ -168,8 +175,9 @@
         const partes = Object.fromEntries(Object.entries(ant.partes || {}).filter(([ap]) => !fechaDia || !diaDe(ap) || diaDe(ap) === fechaDia))
         const clave = c.apertura || f.name
         const repetido = !!partes[clave]
-        partes[clave] = { pos: c.pos, posSis: c.posSis, ret: c.ret, trs: c.trs, ef: c.ef, salidas: c.salidas, archivo: `${f.name}${c.caja ? ' · caja ' + c.caja : ''}` }
+        partes[clave] = { centro: c.centro, pos: c.pos, posSis: c.posSis, ret: c.ret, trs: c.trs, ef: c.ef, salidas: c.salidas, archivo: `${f.name}${c.caja ? ' · caja ' + c.caja : ''}` }
         cajeros[k].ent = sumarPartes(partes)
+        tocados.add(k)
         usar = true   // con un cierre cargado, la partida se arma con el cuadre (se puede desmarcar)
         const n = Object.keys(partes).length
         window.toast?.(repetido ? `${c.cajero}: ese cierre ya estaba cargado (misma apertura), se reemplazó`
@@ -177,7 +185,41 @@
         if (c.corregidos) window.toast?.(`${c.cajero}: el lote de ${c.corregidos.join(', ')} venía en la columna Retenido; se tomó como lote.`, 'info')
       } catch (e) { window.toast?.(`${f.name}: ${e.message}`, 'error') }
     }
+    ajustarCruces(tocados)
     guardarDia(); render()
+  }
+
+  // Una cajera que atiende los dos negocios cierra dos cajas: la del Tecnicentro (app Tecnimax) y
+  // la del Yonker. Lo del Yonker pasa por el POS y la gaveta del Tecnicentro, así que el cierre del
+  // Tecnicentro ya lo trae: a sus lotes (BAC, Lafise…) y a su efectivo contado se les rebaja lo que
+  // reportó el cierre del Yonker. Las transferencias quedan todas en el Tecnicentro: las del Yonker
+  // pasan allá y en el Yonker ese monto queda como efectivo (que también se le rebaja al Tecnicentro).
+  // La misma persona en los dos: la misma CxC de empleado o, sin CxC, el mismo primer nombre.
+  // Solo se rehacen las parejas de un cierre recién subido: lo que se corrigió a mano en las demás no se pierde.
+  function ajustarCruces(tocados) {
+    const conCierre = (centro) => Object.keys(cajeros).filter(k => Object.values(cajeros[k].ent.partes || {}).some(p => p.centro === centro))
+    const yk = conCierre('Yonker')
+    for (const kT of conCierre('Tecnicentro')) {
+      const cx = cxcDefecto(kT), pri = norm(cajeros[kT].nombre).split(' ')[0]
+      const cands = yk.filter(k => k !== kT && (cx ? cxcDefecto(k) === cx : norm(cajeros[k].nombre).split(' ')[0] === pri))
+      if (cands.length !== 1) continue
+      const kY = cands[0]
+      if (!tocados.has(kT) && !tocados.has(kY)) continue
+      const eT = cajeros[kT].ent, eY = cajeros[kY].ent
+      const T = sumarPartes(eT.partes), Y = sumarPartes(eY.partes)
+      T.posCentro = eT.posCentro || ''
+      Y.posCentro = eY.posCentro || (cajeros[kY].centro === 'Tecnicentro' ? '' : 'Tecnicentro')   // pasó por el POS del Tecnicentro
+      const reb = {}
+      for (const b of BANCOS) if (Y.pos[b]) { reb[b] = Y.pos[b]; T.pos[b] = r2((T.pos[b] || 0) - Y.pos[b]) }
+      const trY = r2(Y.trs.reduce((a, x) => a + (parseFloat(x.monto) || 0), 0))
+      T.trs.push(...Y.trs.map(x => ({ ...x, det: 'YONKER · ' + (x.det || '') })))
+      Y.trs = []
+      Y.ef = r2(Y.ef + trY)
+      T.ef = r2(T.ef - Y.ef)
+      T.cruce = { con: cajeros[kY].nombre, reb, ef: Y.ef, tr: trY }
+      Y.cruce = { con: cajeros[kT].nombre, aTecni: true, tr: trY }
+      cajeros[kT].ent = T; cajeros[kY].ent = Y
+    }
   }
 
   // Lo entregado por un cajero con varios cierres en el día: POS, retenido y efectivo se suman;
@@ -330,6 +372,9 @@
         <div><b>${esc(c.nombre)}</b> <span style="color:var(--text3);font-size:12px">· ${esc(c.centro || 'sin facturas')} · ${s.n} factura(s) de contado${e.archivo ? ' · 📄 ' + esc(e.archivo) : ' · llenado a mano'}</span></div>
         <div data-calc="estado" style="font-weight:600"></div>
       </div>
+      ${e.cruce ? `<div style="font-size:12px;color:var(--text3);margin:-4px 0 8px">↔ ${e.cruce.aTecni
+        ? `Sus lotes pasaron por el POS del Tecnicentro y ya se le rebajaron al cierre de ${esc(e.cruce.con)}.${e.cruce.tr ? ` Sus transferencias (L ${fmt(e.cruce.tr)}) se pasaron al Tecnicentro y aquí quedan como efectivo.` : ''}`
+        : `Se le rebajó lo del cierre del Yonker de ${esc(e.cruce.con)}: ${[...Object.entries(e.cruce.reb).map(([b, v]) => `POS ${esc(NOMBRE_BANCO[b])} L ${fmt(v)}`), `efectivo L ${fmt(e.cruce.ef)}`].join(' · ')}.${e.cruce.tr ? ` Sus transferencias (L ${fmt(e.cruce.tr)}) se sumaron aquí.` : ''}`}</div>` : ''}
       <div class="table-wrap"><table style="font-size:13px">
         <thead><tr><th>Concepto</th><th style="text-align:right">Sistema</th><th style="text-align:right">Entregó</th><th style="text-align:right">Diferencia</th></tr></thead>
         <tbody>
