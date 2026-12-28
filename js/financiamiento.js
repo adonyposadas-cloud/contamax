@@ -130,7 +130,7 @@ function renderPrestamosTable() {
       if (finSort.campo === 'dias') return ((a.dias_sin_pago || 0) - (b.dias_sin_pago || 0)) * dir
       if (finSort.campo === 'saldo') return ((parseFloat(a.saldo_actual) || 0) - (parseFloat(b.saldo_actual) || 0)) * dir
       // Último pago: por fecha; los que nunca han pagado van siempre al final
-      const va = a.fecha_ultimo_pago || '', vb = b.fecha_ultimo_pago || ''
+      const va = a.fecha_ultimo_pago || a.fecha_inicio || '', vb = b.fecha_ultimo_pago || b.fecha_inicio || ''
       if (!va && !vb) return 0
       if (!va) return 1
       if (!vb) return -1
@@ -144,7 +144,9 @@ function renderPrestamosTable() {
   tbody.innerHTML = filteredPrestamos.map(p => {
     const saldo = parseFloat(p.saldo_actual) || 0
     const diasColor = p.dias_sin_pago > 30 ? 'var(--red)' : p.dias_sin_pago > 15 ? 'var(--amber)' : 'var(--green)'
-    const fechaUlt = p.fecha_ultimo_pago ? new Date(p.fecha_ultimo_pago + 'T12:00:00').toLocaleDateString('es-HN') : '—'
+    // Sin recibos todavía: se muestra la fecha de inicio del préstamo, marcada como tal
+    const fechaUlt = p.fecha_ultimo_pago ? new Date(p.fecha_ultimo_pago + 'T12:00:00').toLocaleDateString('es-HN')
+      : p.fecha_inicio ? `${new Date(p.fecha_inicio + 'T12:00:00').toLocaleDateString('es-HN')} <span style="font-size:10px;color:var(--text3);opacity:.8">(inicio)</span>` : '—'
     return `<tr style="cursor:pointer" onclick="verDetallePrestamo('${p.id}')">
       <td style="font-family:var(--mono);font-size:16px;font-weight:700;color:var(--gold)">${p.codigo}</td>
       <td style="font-weight:500">${p.motorista || '—'}</td>

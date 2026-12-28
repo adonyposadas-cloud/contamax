@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v269-cuadre-yonker'
+const CACHE_NAME = 'contamax-v270-fin-inicio'
 
 self.addEventListener('install', e => {
   self.skipWaiting()
