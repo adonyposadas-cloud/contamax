@@ -939,7 +939,9 @@
       const txt = deps.length > 1
         ? `La suma de ${deps.length} depósitos (${fmt(suma)}) no coincide con la entrega (${fmt(e.monto)}).`
         : `Los montos no coinciden (entrega ${fmt(e.monto)} vs depósito ${fmt(suma)}).`
-      if (!confirm(txt + ' ¿Emparejar igual?')) return
+      // No se empareja con montos distintos: hay que corregir la entrega (o buscar el depósito que falta)
+      alert(txt + '\n\nNo se puede emparejar. Corregí el monto de la entrega o elegí los depósitos que completan el pago.')
+      return
     }
     e.m = true; e.pars = ctxSelDepositos.slice(); e.nivel = 'manual'
     deps.forEach(mv => { mv.m = true; mv.par = e.idx })
