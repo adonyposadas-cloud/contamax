@@ -14605,6 +14605,14 @@ window.consultarCxP = async () => {
     return true
   })
 
+  // Compras anuladas en Alpha: la importación hace su partida de DEVOLUCIÓN
+  // (numero_documento DEV-<factura>), que debita la misma cuenta del proveedor por
+  // el mismo monto. Esta pantalla solo lee créditos, así que el cargo seguía
+  // saliendo "Pendiente" y sumando aunque en libros ya estaba en cero. Se saca el
+  // cargo cuando su devolución aprobada lo compensa (misma cuenta y mismo monto).
+  const ocultasAnul = await _cxpQuitarAnuladasConDevolucion(codigos)
+  if (ocultasAnul) toast(`${ocultasAnul} cargo(s) de compras anuladas no se muestran: su devolución ya los dejó en cero`, 'info')
+
   await cxpPonerFacturas(cxpMovimientos)
 
   document.getElementById('cxp-filtro-rapido').classList.remove('hidden')
@@ -14612,6 +14620,47 @@ window.consultarCxP = async () => {
   cxpSoloSel = false
   cxpFiltrados = [...cxpMovimientos]
   renderCxPTabla()
+}
+
+async function _cxpQuitarAnuladasConDevolucion(codigos) {
+  const claveDe = (doc) => String(doc || '').trim().replace(/^ANUL-/, '')
+  const claves = [...new Set(cxpMovimientos.map(l => claveDe(l.partida?.numero_documento)).filter(Boolean))]
+  if (!claves.length) return 0
+  // Devoluciones aprobadas de esas facturas
+  const devs = []
+  try {
+    for (let i = 0; i < claves.length; i += 150) {
+      const { data, error } = await sb.from('partidas_contables').select('id, numero_partida, numero_documento')
+        .in('numero_documento', claves.slice(i, i + 150).map(k => 'DEV-' + k)).eq('estado', 'aprobada')
+      if (error) throw error
+      devs.push(...(data || []))
+    }
+    if (!devs.length) return 0
+    // Sus débitos en las cuentas consultadas: "clave|cuenta|monto" → cuántos
+    const docDe = {}; devs.forEach(d => { docDe[d.id] = String(d.numero_documento).slice(4) })
+    const disponibles = {}
+    const ids = devs.map(d => d.id)
+    for (let i = 0; i < ids.length; i += 150) {
+      const { data, error } = await sb.from('lineas_partida').select('partida_id, cuenta_codigo, monto')
+        .in('partida_id', ids.slice(i, i + 150)).eq('tipo', 'debito').in('cuenta_codigo', codigos)
+      if (error) throw error
+      for (const l of data || []) {
+        const k = `${docDe[l.partida_id]}|${l.cuenta_codigo}|${Math.round(Number(l.monto) * 100)}`
+        disponibles[k] = (disponibles[k] || 0) + 1
+      }
+    }
+    // Cada débito de devolución compensa UN cargo igual
+    const antes = cxpMovimientos.length
+    cxpMovimientos = cxpMovimientos.filter(l => {
+      const k = `${claveDe(l.partida?.numero_documento)}|${l.cuenta_codigo}|${Math.round(Number(l.monto) * 100)}`
+      if (disponibles[k] > 0) { disponibles[k]--; return false }
+      return true
+    })
+    return antes - cxpMovimientos.length
+  } catch (e) {
+    console.error('[CxP devoluciones]', e)
+    return 0
+  }
 }
 
 // El filtro rápido combina DOS cosas en la misma caja:

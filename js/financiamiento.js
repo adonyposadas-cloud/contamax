@@ -785,7 +785,7 @@ window.reimprimirRecibo = async (reciboId) => {
     gps: Math.abs(parseFloat(r.gps) || 0),
     alquiler: Math.abs(parseFloat(r.numero_alquiler) || 0),
     totalEntregas: totalEntregasGuardado,
-    totalFacturas: parseFloat(r.facturas) || 0,
+    totalFacturas: Math.abs(parseFloat(r.facturas) || 0),
     totalCargosPartida: 0,
     totalAbonosPartida: abonoPartidaMonto > 0.01 ? abonoPartidaMonto : 0,
     entregas: entregas || [],
@@ -1052,6 +1052,22 @@ function imprimirRecibo(d, ventana) {
   const fechaFmt = new Date(fechaRecibo + 'T12:00:00').toLocaleDateString('es-HN', { year: 'numeric', month: 'long', day: 'numeric' })
   const getFmt = (v) => (v || 0).toLocaleString('es-HN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
+  // ── Liquidación impresa: cadena completa que cuadra de arriba hacia abajo ──
+  // saldo ant. + entregas − cargos = disponible − capital = saldo para el próximo recibo
+  const r2 = (v) => Math.round((v || 0) * 100) / 100
+  const liqAnt = r2(d.saldoMesAnterior)
+  const liqFact = r2((d.totalFacturas || 0) + (d.totalCargosPartida || 0))
+  const liqGps = r2(Math.abs(d.gps || 0))
+  const liqAlq = r2(Math.abs(d.alquiler || 0))
+  const liqCargos = r2((d.intereses || 0) + liqFact + liqGps + liqAlq)
+  const liqDisp = r2((d.totalEntregas || 0) + liqAnt - liqCargos)
+  const liqNuevo = r2(d.nuevoSaldoMes)
+  // Recibos viejos pueden traer redondeos/ajustes manuales: se muestran aparte para que cuadre
+  const liqAjuste = r2(liqNuevo - (liqDisp - (d.abonoCapital || 0)))
+  const numAnt = (parseInt(d.numRecibo) || 1) - 1
+  const fmtSigno = (v) => v < 0 ? `(${getFmt(Math.abs(v))})` : getFmt(v)
+  const colSigno = (v) => v < 0 ? '#993c1d' : '#0f6e56'
+
   const entregasRows = d.entregas.map(e => `<tr><td style="padding:4px 8px;font-size:11px">${e.fecha_deposito}</td><td style="padding:4px 8px"><span style="background:#e6f1fb;color:#0c447c;font-size:10px;padding:2px 6px;border-radius:3px">Depósito</span></td><td style="padding:4px 8px;font-size:11px">${e.banco || '—'}</td><td style="padding:4px 8px;text-align:right;font-family:monospace;color:#0f6e56">${getFmt(e.monto)}</td></tr>`).join('')
   const abonosPartidaRows = (d.abonosPartida || []).map(a => `<tr><td style="padding:4px 8px;font-size:11px">${a.partida?.fecha_partida || '—'}</td><td style="padding:4px 8px"><span style="background:#eeedfe;color:#3c3489;font-size:10px;padding:2px 6px;border-radius:3px">Partida</span></td><td style="padding:4px 8px;font-size:11px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${a.descripcion || '—'}</td><td style="padding:4px 8px;text-align:right;font-family:monospace;color:#0f6e56">${getFmt(a.monto)}</td></tr>`).join('')
   const facturasRows = d.facturas.map(f => `<tr><td style="padding:4px 8px;font-size:11px">${f.fecha}</td><td style="padding:4px 8px"><span style="background:#faece7;color:#712b13;font-size:10px;padding:2px 6px;border-radius:3px">Factura</span></td><td style="padding:4px 8px;font-size:11px">${(f.descripcion || '').substring(0, 40)}</td><td style="padding:4px 8px;text-align:right;font-family:monospace;color:#993c1d">${getFmt(f.monto)}</td></tr>`).join('') + (d.cargosPartida || []).map(c => `<tr><td style="padding:4px 8px;font-size:11px">${c.partida?.fecha_partida || ''}</td><td style="padding:4px 8px"><span style="background:#faece7;color:#712b13;font-size:10px;padding:2px 6px;border-radius:3px">Cargo</span></td><td style="padding:4px 8px;font-size:11px">${(c.descripcion || c.cuenta_nombre || '').substring(0, 40)}</td><td style="padding:4px 8px;text-align:right;font-family:monospace;color:#993c1d">${getFmt(c.monto)}</td></tr>`).join('')
@@ -1112,12 +1128,16 @@ function imprimirRecibo(d, ventana) {
     <div class="card">
       <div style="font-size:10px;color:#999;letter-spacing:1px;margin-bottom:8px;font-weight:600">LIQUIDACIÓN</div>
       <table>
-        <tr><td style="padding:3px 0;color:#0f6e56">▼ Entregas (${d.entregas.length}${d.abonosPartida?.length ? ' + ' + d.abonosPartida.length + ' partidas' : ''})</td><td style="text-align:right" class="mono" style="color:#0f6e56">${getFmt(d.totalEntregas)}</td></tr>
-        <tr><td style="padding:3px 0;color:#993c1d">— Intereses ${d.diasTranscurridos || 30}d</td><td style="text-align:right;color:#993c1d" class="mono">(${getFmt(d.intereses)})</td></tr>
-        ${(d.totalFacturas + d.totalCargosPartida) ? `<tr><td style="padding:3px 0;color:#666">— Facturas/Gastos</td><td style="text-align:right" class="mono">(${getFmt(d.totalFacturas + d.totalCargosPartida)})</td></tr>` : `<tr><td style="padding:3px 0;color:#999">— Facturas</td><td style="text-align:right;color:#999" class="mono">—</td></tr>`}
-        ${d.gps ? `<tr><td style="padding:3px 0;color:#666">— GPS</td><td style="text-align:right" class="mono">(${getFmt(d.gps)})</td></tr>` : ''}
-        ${d.alquiler ? `<tr><td style="padding:3px 0;color:#666">— ${d.esTaxi ? 'Alquiler' : 'Seguro'}</td><td style="text-align:right" class="mono">(${getFmt(d.alquiler)})</td></tr>` : ''}
-        <tr style="border-top:1px solid #ddd"><td style="padding:6px 0;font-weight:600">Saldo del mes</td><td style="text-align:right;font-weight:600;color:${d.saldoDelMes >= 0 ? '#0f6e56' : '#993c1d'}" class="mono">${getFmt(d.saldoDelMes)}</td></tr>
+        ${liqAnt ? `<tr><td style="padding:3px 0;color:${colSigno(liqAnt)}">${liqAnt > 0 ? 'Saldo a favor' : 'Deuda'} recibo anterior${numAnt > 0 ? ' (#' + numAnt + ')' : ''}</td><td style="text-align:right;color:${colSigno(liqAnt)}" class="mono">${fmtSigno(liqAnt)}</td></tr>` : ''}
+        <tr><td style="padding:3px 0;color:#0f6e56">▼ Entregas (${d.entregas.length}${d.abonosPartida?.length ? ' + ' + d.abonosPartida.length + ' partidas' : ''})</td><td style="text-align:right;color:#0f6e56" class="mono">${getFmt(d.totalEntregas)}</td></tr>
+        <tr><td style="padding:3px 0;color:#993c1d">— Intereses ${d.diasTranscurridos ? d.diasTranscurridos + ' días' : ''}</td><td style="text-align:right;color:#993c1d" class="mono">(${getFmt(d.intereses)})</td></tr>
+        ${liqFact ? `<tr><td style="padding:3px 0;color:#666">— Facturas / Gastos</td><td style="text-align:right" class="mono">${liqFact > 0 ? '(' + getFmt(liqFact) + ')' : getFmt(-liqFact)}</td></tr>` : `<tr><td style="padding:3px 0;color:#999">— Facturas</td><td style="text-align:right;color:#999" class="mono">—</td></tr>`}
+        ${liqGps ? `<tr><td style="padding:3px 0;color:#666">— GPS</td><td style="text-align:right" class="mono">(${getFmt(liqGps)})</td></tr>` : ''}
+        ${liqAlq ? `<tr><td style="padding:3px 0;color:#666">— ${d.esTaxi ? 'Alquiler' : 'Seguro'}</td><td style="text-align:right" class="mono">(${getFmt(liqAlq)})</td></tr>` : ''}
+        <tr style="border-top:1px solid #ddd"><td style="padding:5px 0;font-weight:600">= Disponible del mes</td><td style="text-align:right;font-weight:600;color:${colSigno(liqDisp)}" class="mono">${fmtSigno(liqDisp)}</td></tr>
+        <tr><td style="padding:3px 0;color:#3b6d11">— Abono a capital</td><td style="text-align:right;color:#3b6d11" class="mono">${d.abonoCapital > 0 ? '(' + getFmt(d.abonoCapital) + ')' : '—'}</td></tr>
+        ${Math.abs(liqAjuste) >= 0.01 ? `<tr><td style="padding:3px 0;color:#999">± Ajuste / redondeo</td><td style="text-align:right;color:#999" class="mono">${fmtSigno(liqAjuste)}</td></tr>` : ''}
+        <tr style="border-top:2px solid #1a1a1a"><td style="padding:6px 0;font-weight:700;font-size:11px">= ${liqNuevo < 0 ? 'SALDO PENDIENTE (DEUDA) PARA EL PRÓXIMO RECIBO' : 'SALDO A FAVOR PARA EL PRÓXIMO RECIBO'}</td><td style="text-align:right;font-weight:700;color:${colSigno(liqNuevo)}" class="mono">${fmtSigno(liqNuevo)}</td></tr>
       </table>
     </div>
     <div class="card">
@@ -1168,10 +1188,11 @@ function imprimirRecibo(d, ventana) {
   <!-- CUADRO RESUMEN (pie) -->
   <div style="border:1px solid #ddd;border-radius:6px;padding:8px 12px;margin-top:20px">
     <div style="font-size:9px;color:#999;letter-spacing:1px;margin-bottom:4px">RESUMEN MENSUAL</div>
-    <table style="font-size:11px">
-      <tr><td style="padding:2px 0">${getFmt(d.totalEntregas)}</td><td style="padding:2px 8px">Total del mes</td><td style="padding:2px 0">${getFmt(d.nuevoSaldoMes)}</td><td style="padding:2px 8px">Saldo del mes</td></tr>
-      <tr><td style="padding:2px 0">(${getFmt(d.montoRecibo)})</td><td style="padding:2px 8px">Letra de carro</td><td style="padding:2px 0">${d.saldoMesAnterior ? getFmt(d.saldoMesAnterior) : '—'}</td><td style="padding:2px 8px">Saldo mes ant.</td></tr>
+    <table style="font-size:11px;text-align:center">
+      <tr style="color:#999;font-size:9px;letter-spacing:.5px"><td>SALDO ANT.</td><td></td><td>ENTREGAS</td><td></td><td>CARGOS</td><td></td><td>CAPITAL</td><td></td><td>SALDO NUEVO</td></tr>
+      <tr class="mono"><td style="color:${colSigno(liqAnt)}">${fmtSigno(liqAnt)}</td><td>+</td><td>${getFmt(d.totalEntregas)}</td><td>−</td><td>${getFmt(liqCargos)}</td><td>−</td><td>${getFmt(d.abonoCapital)}</td><td>${Math.abs(liqAjuste) >= 0.01 ? '± ' + fmtSigno(liqAjuste) + ' =' : '='}</td><td style="font-weight:700;color:${colSigno(liqNuevo)}">${fmtSigno(liqNuevo)}</td></tr>
     </table>
+    <div style="font-size:9px;color:#999;margin-top:4px;text-align:center">Cargos = intereses + facturas/gastos + GPS + ${d.esTaxi ? 'alquiler' : 'seguro'}</div>
   </div>
 </div>
 
