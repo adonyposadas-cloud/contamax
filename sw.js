@@ -1,8 +1,4 @@
-<<<<<<< Updated upstream
-const CACHE_NAME = 'contamax-v272-recibo-liquidacion'
-=======
-const CACHE_NAME = 'contamax-v272-import-liga-partida'
->>>>>>> Stashed changes
+const CACHE_NAME = 'contamax-v273-import-liga-partida'
 
 self.addEventListener('install', e => {
   self.skipWaiting()
