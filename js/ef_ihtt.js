@@ -17,7 +17,7 @@
  * ========================================================================== */
 ;(function () {
   'use strict'
-  window.__efIhttBuild = '20261126a'
+  window.__efIhttBuild = '20261230a'
 
   const sb = () => window._sb || window.sb
   const $ = id => document.getElementById(id)
@@ -308,6 +308,7 @@
     const cola = await colaTodo().catch(() => [])
     root.innerHTML = `
       <button class="btn btn-gold" style="width:100%;padding:18px;font-size:17px;margin:6px 0 4px" data-act="nueva">＋ Nuevo estado físico</button>
+      ${esAdmin() ? `<button class="btn btn-ghost" style="width:100%;margin:2px 0 4px" onclick="window.efComisiones && window.efComisiones()">💰 Comisiones por estados físicos emitidos</button>` : ''}
       ${cola.length ? `<div class="ef-h">En la tablet, falta enviar (${cola.length})</div>
         ${cola.map(c => `<div class="ef-card ef-row"><div><b class="ef-big" style="font-size:17px">${esc(c.row.placa)}</b><br>
           <small style="color:var(--text3)">${esc(c.row.formulario)}${c.row.realizado_por_nombre ? ' · llenada por ' + esc(c.row.realizado_por_nombre) : ''}</small>${c.error ? `<div class="ef-err">${esc(c.error)}</div>` : ''}</div>

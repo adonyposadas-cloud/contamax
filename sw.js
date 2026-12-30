@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v273-import-liga-partida'
+const CACHE_NAME = 'contamax-v274-ef-comisiones'
 
 self.addEventListener('install', e => {
   self.skipWaiting()
