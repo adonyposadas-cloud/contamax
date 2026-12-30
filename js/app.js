@@ -10157,6 +10157,10 @@ window.guardarImportCompras = async () => {
       observaciones: `[IMP-COMPRA] ${factura.proveedor} · ${productosDesc.substring(0, 200)}`,
       estado: 'procesada',
       recibida: false,
+      // Queda ligada a su partida por id: si después se corrige el número o el monto
+      // de la partida, la factura no se suelta. numero_factura se queda con el número
+      // ORIGINAL de Alpha, que es con el que la próxima importación la reconoce.
+      partida_id: partida.id,
     })
   }
 
