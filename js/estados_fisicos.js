@@ -941,7 +941,7 @@
   // misma línea cuando se subió el mismo día con el reporte de Alpha y el de la app nueva.
   function clavePV (r) {
     // Los espacios no cuentan: Alpha escribía "ESTADO FISICO  JDN…" (doble) y la app nueva uno solo
-    return `${String(r.no_factura || '').trim()}|${String(r.producto || '').trim().toUpperCase().replace(/s+/g, ' ')}`
+    return `${String(r.no_factura || '').trim()}|${String(r.producto || '').trim().toUpperCase().replace(/\s+/g, ' ')}`
   }
 
   // Quita las líneas repetidas; se queda con la de Alpha. La app nueva guarda la
@@ -1201,7 +1201,7 @@
     const { data: interna } = await sb().from('productos_vendidos').select('no_factura').eq('no_factura', t).eq('es_estado_fisico', true).limit(1)
     if (interna && interna.length) return t
     const nucleo = (t.split('-').pop() || '').replace(/^0+/, '')
-    if (!/^d+$/.test(nucleo)) return t
+    if (!/^\d+$/.test(nucleo)) return t
     const { data } = await sb().from('productos_vendidos').select('no_factura,no_consecutivo').eq('es_estado_fisico', true).like('no_consecutivo', '%' + nucleo)
     const hit = (data || []).find(r => (String(r.no_consecutivo).split('-').pop() || '').replace(/^0+/, '') === nucleo)
     return hit ? String(hit.no_factura) : t
