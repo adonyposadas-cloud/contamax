@@ -130,7 +130,8 @@ const VAC_TIPOS = {
   ajuste:        { icono: '➕', nombre: 'Ajuste de saldo',       color: 'var(--blue)'  },
   permiso:       { icono: '🌴', nombre: 'Vacaciones tomadas',    color: 'var(--amber)' },
   pago_efectivo: { icono: '💵', nombre: 'Pagadas en efectivo',   color: 'var(--green)' },
-  apertura:      { icono: '🏁', nombre: 'Saldo inicial',         color: 'var(--text3)' }
+  apertura:      { icono: '🏁', nombre: 'Saldo inicial',         color: 'var(--text3)' },
+  aniversario:   { icono: '🎂', nombre: 'Aniversario (automático)', color: 'var(--green)' }
 }
 
 window.verHistorialVac = async (empleadoId) => {

@@ -504,6 +504,7 @@ window._incapacidadEnPeriodo = _incapacidadEnPeriodo   // planilla: empleados si
 // diasPagados = base − faltas − semanasConFalta. Socios: siempre base, sin deducción.
 function _aplicarSeptimo(r, presentes, fechaInicio, fechaFin, baseDias, permisos, incapacidades) {
   r.faltasDetalle = []
+  r.rangoFaltas = [fechaInicio, fechaFin]   // para rellenar en el detalle los días sin marcas
   if (r.es_socio) {
     r.faltasInjustificadas = 0; r.semanasConFalta = 0; r.diasPagados = baseDias
     return
@@ -640,6 +641,61 @@ function calcularResumenQuincenal(dayRecords, empleados, fechaInicio, fechaFin, 
   return Object.values(byEmpleado).sort((a, b) => a.nombre.localeCompare(b.nombre))
 }
 
+// Explica un permiso en pocas palabras para la columna Notas.
+function _textoPermiso(p) {
+  const trat = { vacaciones: 'a cuenta de vacaciones', sin_goce: 'sin goce', goce: 'con goce' }[_tratamiento(p)] || ''
+  const tipo = { permiso_dia: 'Permiso día completo', falta_justificada: 'Falta justificada',
+    llegada_tarde: `Permiso llegada tarde${p.hora_entrada ? ' ' + String(p.hora_entrada).slice(0, 5) : ''}`,
+    salida_anticipada: `Permiso salida${p.hora_salida ? ' ' + String(p.hora_salida).slice(0, 5) : ''}`,
+    incapacidad: 'Incapacidad' }[p.tipo] || p.tipo
+  return [tipo, trat, p.motivo].filter(Boolean).join(' · ')
+}
+
+// Filas del detalle: las marcadas en el reloj + los días Lun-Sáb (y feriados) del
+// período que no tienen marca, con lo que pasó ese día. Usa las mismas reglas que
+// _aplicarSeptimo, así la leyenda coincide con las faltas que se cuentan.
+function _filasDetalleCompletas(r) {
+  const filas = r.dias.map(d => ({ ...d }))
+  const _esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  for (const f of filas) {
+    if (!f.tiene_permiso) continue
+    const ps = (permisosCache || []).filter(p => String(p.fecha).slice(0, 10) === String(f.fecha).slice(0, 10)
+      && p.tipo !== 'incapacidad' && _matchEmpleado(r.empleado_id, r.nombre, p))
+    if (ps.length) f.notaPermiso = ps.map(p => '🔓 ' + _esc(_textoPermiso(p))).join('<br>')
+  }
+  if (!r.rangoFaltas || !r.rangoFaltas[0] || !r.rangoFaltas[1]) return filas
+  const conMarca = new Set(filas.map(d => String(d.fecha).slice(0, 10)))
+  const [ini, fin] = r.rangoFaltas
+  for (let f = ini; f <= fin; f = _addDaysYMD(f, 1)) {
+    if (conMarca.has(f)) continue
+    const [y, m, dd] = f.split('-').map(Number)
+    const weekday = new Date(y, m - 1, dd).getDay()
+    const feriado = feriadosCache.has(f)
+    if (weekday === 0 && !feriado) continue                 // domingo: no se espera marca
+    const delDia = (permisosCache || []).filter(p => String(p.fecha).slice(0, 10) === f
+      && p.tipo !== 'incapacidad' && _matchEmpleado(r.empleado_id, r.nombre, p))
+    const pDia = delDia.find(p => p.tipo === 'permiso_dia' || p.tipo === 'falta_justificada')
+    const pTarde = delDia.find(p => p.tipo === 'llegada_tarde')
+    let leyenda, color, fondo
+    if (feriado) {
+      leyenda = `🎉 Feriado${feriadosNombre[f] ? ' · ' + _esc(feriadosNombre[f]) : ''}`; color = 'var(--gold)'; fondo = '#eab30812'
+    } else if (_diaEnIncapacidad(r.empleado_id, r.nombre, f, incapacidadesCache || [])) {
+      leyenda = '🏥 Incapacidad'; color = '#a78bfa'; fondo = '#8b5cf615'
+    } else if (pDia) {
+      leyenda = '🔓 ' + _esc(_textoPermiso(pDia)); color = '#60a5fa'; fondo = '#3b82f615'
+    } else if (pTarde) {
+      leyenda = '🔓 ' + _esc(_textoPermiso(pTarde)) + ' (no marcó entrada; no cuenta como falta)'; color = '#60a5fa'; fondo = '#3b82f615'
+    } else if (r.es_socio) {
+      leyenda = 'Sin marca (socio: no se descuenta)'; color = 'var(--text3)'; fondo = ''
+    } else {
+      const otro = delDia.length ? ` · tiene ${delDia.map(p => _esc(_textoPermiso(p))).join(', ')}, que no justifica el día completo` : ''
+      leyenda = `🚫 Falta sin permiso cargado${otro}`; color = 'var(--red)'; fondo = '#ff000015'
+    }
+    filas.push({ fecha: f, weekday, sintetico: true, leyenda, color, fondo })
+  }
+  return filas.sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)))
+}
+
 function renderAsistencia(fechaMin, fechaMax) {
   const container = document.getElementById('asistencia-resultado')
   if (!container) return
@@ -693,9 +749,14 @@ function renderAsistencia(fechaMin, fechaMax) {
             <th style="text-align:right">Tarde</th><th style="text-align:right">HE</th>
             <th style="text-align:right">Neg.</th><th>Notas</th>
           </tr></thead>
-          <tbody>${r.dias.map(d => {
+          <tbody>${_filasDetalleCompletas(r).map(d => {
             const dow = ['Dom','Lun','Mar','Mie','Jue','Vie','Sáb'][d.weekday]
             const esSab = d.weekday === 6
+            if (d.sintetico) return `<tr style="${d.fondo ? 'background:' + d.fondo : ''}">
+              <td style="font-family:var(--mono)">${d.fecha}</td>
+              <td style="${esSab ? 'color:var(--gold)' : ''}">${dow}</td>
+              <td colspan="6" style="font-size:11px;color:${d.color}">${d.leyenda}</td>
+            </tr>`
             return `<tr style="${d.sin_salida ? 'background:#ff000015' : d.tiene_permiso ? 'background:#3b82f615' : ''}">
               <td style="font-family:var(--mono)">${d.fecha}</td>
               <td style="${esSab ? 'color:var(--gold)' : ''}">${dow}</td>
@@ -704,7 +765,7 @@ function renderAsistencia(fechaMin, fechaMax) {
               <td style="text-align:right;color:${d.minutos_tarde > 0 ? 'var(--red)' : ''}">${d.minutos_tarde || ''}</td>
               <td style="text-align:right;color:${d.minutos_he > 0 ? 'var(--green)' : ''}">${d.minutos_he || ''}</td>
               <td style="text-align:right;color:${d.minutos_negativos > 0 ? 'var(--red)' : ''}">${d.minutos_negativos || ''}</td>
-              <td style="font-size:11px;color:var(--text3)">${d.tiene_permiso ? '🔓 Permiso' : ''}</td>
+              <td style="font-size:11px;color:var(--text3)">${d.notaPermiso || (d.tiene_permiso ? '🔓 Permiso' : '')}</td>
             </tr>`
           }).join('')}</tbody>
           <tfoot><tr style="background:var(--bg3);font-weight:600">

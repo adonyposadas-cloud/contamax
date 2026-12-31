@@ -1,4 +1,4 @@
-const CACHE_NAME = 'contamax-v275-ef-buscar-factura'
+const CACHE_NAME = 'contamax-v276-vac-aniversario'
 
 self.addEventListener('install', e => {
   self.skipWaiting()
