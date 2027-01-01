@@ -1681,6 +1681,10 @@ window.consultarRentabilidad = async function () {
     const entregasDescartadas = (entregasRaw || []).length - entregas.length
     if (entregasDescartadas) console.info(`[rent] ${entregasDescartadas} entrega(s) excluidas por estado (rechazadas o pendientes)`)
 
+    // 2b) Km recorridos del rango (GPS, km_diarios_taxis), para ver de un vistazo qué unidad se mueve
+    const kmRaw = await fetchAll(() => sb.from('km_diarios_taxis')
+      .select('unidad, km_recorridos').gte('fecha', desde).lte('fecha', hasta))
+
     // 3) FUENTE ÚNICA DE EGRESOS: lineas_partida.
     // Antes se sumaba también facturas_taxis, pero esas facturas ya están
     // asentadas como líneas de partida, así que repuestos y mano de obra se
@@ -1716,7 +1720,12 @@ window.consultarRentabilidad = async function () {
       return d ? d.slice(-4).padStart(4, '0') : ''
     }
     const acc = {}
-    for (const u of (unidades || [])) acc[keyOf(u.registro)] = { ingresos: 0, egresos: 0 }
+    for (const u of (unidades || [])) acc[keyOf(u.registro)] = { ingresos: 0, egresos: 0, km: 0, diasKm: 0 }
+
+    for (const r of (kmRaw || [])) {
+      const k = keyOf(r.unidad)
+      if (acc[k]) { acc[k].km += parseFloat(r.km_recorridos) || 0; acc[k].diasKm++ }
+    }
 
     for (const e of (entregas || [])) {
       const k = keyOf(e.unidad)
@@ -1739,8 +1748,8 @@ window.consultarRentabilidad = async function () {
     }
 
     rentUnidades = (unidades || []).map(u => {
-      const a = acc[keyOf(u.registro)] || { ingresos: 0, egresos: 0 }
-      return { ...u, totalIngresos: a.ingresos, totalEgresos: a.egresos, neto: a.ingresos - a.egresos }
+      const a = acc[keyOf(u.registro)] || { ingresos: 0, egresos: 0, km: 0, diasKm: 0 }
+      return { ...u, totalIngresos: a.ingresos, totalEgresos: a.egresos, neto: a.ingresos - a.egresos, km: a.km, diasKm: a.diasKm }
     }).sort((x, y) => y.neto - x.neto)
 
     renderRentabilidad()
@@ -1773,6 +1782,15 @@ function renderRentabilidad() {
   const totI = visibles.reduce((s, u) => s + u.totalIngresos, 0)
   const totE = visibles.reduce((s, u) => s + u.totalEgresos, 0)
   const totN = totI - totE
+  const totKm = visibles.reduce((s, u) => s + (u.km || 0), 0)
+  const fmtKm = (v) => Math.round(v || 0).toLocaleString('en-US')
+  // Sin GPS (ningún registro en el rango) se muestra "—"; con GPS pero parado (<15 km/día) en rojo
+  const celdaKm = (u) => {
+    if (!u.diasKm) return '<span style="color:var(--text3)" title="Sin registros de GPS en el rango">—</span>'
+    const prom = u.km / u.diasKm
+    const color = prom < 15 ? 'var(--red)' : 'var(--text)'
+    return `<span style="color:${color}" title="${u.diasKm} día(s) con GPS · promedio ${fmtKm(prom)} km/día">${fmtKm(u.km)}</span>`
+  }
 
   document.getElementById('rent-resumen').innerHTML = `
     <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px">
@@ -1798,6 +1816,7 @@ function renderRentabilidad() {
     else if (col === 'modalidad') { va = a.modalidad || ''; vb = b.modalidad || '' }
     else if (col === 'ingresos') { va = a.totalIngresos; vb = b.totalIngresos }
     else if (col === 'egresos') { va = a.totalEgresos; vb = b.totalEgresos }
+    else if (col === 'km') { va = a.diasKm ? a.km : -1; vb = b.diasKm ? b.km : -1 }
     else { va = a.neto; vb = b.neto }
     if (typeof va === 'string') return va.localeCompare(vb) * mult
     return (va - vb) * mult
@@ -1812,6 +1831,7 @@ function renderRentabilidad() {
         ${th('registro', 'Unidad')}
         ${th('modalidad', 'Modalidad')}
         <th>Propietario</th><th>Motorista</th>
+        ${th('km', 'Km', 'right')}
         ${th('ingresos', 'Ingresos', 'right')}
         ${th('egresos', 'Egresos', 'right')}
         ${th('neto', 'Total', 'right')}
@@ -1823,6 +1843,7 @@ function renderRentabilidad() {
             <td><span class="badge ${u.modalidad === 'VIP' ? 'badge-blue' : u.modalidad === 'BUS' ? 'badge-green' : u.modalidad === 'PARTICULAR' ? 'badge-red' : 'badge-amber'}">${u.modalidad}</span></td>
             <td style="font-size:13px">${u.propietario || '—'}</td>
             <td style="font-size:13px;color:var(--text3)">${u.motorista || '—'}</td>
+            <td style="text-align:right;font-family:var(--mono)">${celdaKm(u)}</td>
             <td style="text-align:right;font-family:var(--mono);color:var(--green)">L. ${fmtL(u.totalIngresos)}</td>
             <td style="text-align:right;font-family:var(--mono);color:var(--red)">L. ${fmtL(u.totalEgresos)}</td>
             <td style="text-align:right;font-family:var(--mono);font-weight:600;color:${u.neto >= 0 ? 'var(--green)' : 'var(--red)'}">L. ${fmtL(u.neto)}</td>
@@ -1831,13 +1852,14 @@ function renderRentabilidad() {
       <tfoot>
         <tr style="background:var(--bg3);font-weight:700">
           <td colspan="4" style="text-align:right">TOTALES</td>
+          <td style="text-align:right;font-family:var(--mono)">${fmtKm(totKm)}</td>
           <td style="text-align:right;font-family:var(--mono);color:var(--green)">L. ${fmtL(totI)}</td>
           <td style="text-align:right;font-family:var(--mono);color:var(--red)">L. ${fmtL(totE)}</td>
           <td style="text-align:right;font-family:var(--mono);color:${totN >= 0 ? 'var(--green)' : 'var(--red)'}">L. ${fmtL(totN)}</td>
         </tr>
       </tfoot>
     </table>
-    <div style="font-size:11px;color:var(--text3);padding:8px 4px">Hacé clic en un encabezado para ordenar · clic en una unidad para ver el detalle.</div>`
+    <div style="font-size:11px;color:var(--text3);padding:8px 4px">Hacé clic en un encabezado para ordenar · clic en una unidad para ver el detalle · Km del GPS: "—" sin GPS en el rango, en rojo menos de 15 km/día.</div>`
 }
 
 window.exportRentabilidadXlsx = function () {
@@ -1850,17 +1872,18 @@ window.exportRentabilidadXlsx = function () {
     [`Período: ${desde} a ${hasta}`],
     ...(hayFiltro ? [[`Filtros:${prop ? ' propietario ' + prop : ''}${mod ? ' · modalidad ' + mod : ''}${q ? ' · búsqueda "' + q + '"' : ''} — ${expUnidades.length} de ${rentUnidades.length} unidades`]] : []),
     [],
-    ['Unidad', 'Modalidad', 'Propietario', 'Motorista', 'Ingresos', 'Egresos', 'Total'],
+    ['Unidad', 'Modalidad', 'Propietario', 'Motorista', 'Km', 'Ingresos', 'Egresos', 'Total'],
     ...expUnidades.map(u => [u.registro, u.modalidad, u.propietario || '', u.motorista || '',
-      Math.round(u.totalIngresos * 100) / 100, Math.round(u.totalEgresos * 100) / 100, Math.round(u.neto * 100) / 100]),
+      u.diasKm ? Math.round(u.km) : '', Math.round(u.totalIngresos * 100) / 100, Math.round(u.totalEgresos * 100) / 100, Math.round(u.neto * 100) / 100]),
     [],
     ['', '', '', 'TOTALES',
+      Math.round(expUnidades.reduce((s, u) => s + (u.km || 0), 0)),
       Math.round(expUnidades.reduce((s, u) => s + u.totalIngresos, 0) * 100) / 100,
       Math.round(expUnidades.reduce((s, u) => s + u.totalEgresos, 0) * 100) / 100,
       Math.round(expUnidades.reduce((s, u) => s + u.neto, 0) * 100) / 100]
   ]
   const ws = window.XLSX.utils.aoa_to_sheet(rows)
-  ws['!cols'] = [{ wch: 10 }, { wch: 12 }, { wch: 18 }, { wch: 24 }, { wch: 14 }, { wch: 14 }, { wch: 14 }]
+  ws['!cols'] = [{ wch: 10 }, { wch: 12 }, { wch: 18 }, { wch: 24 }, { wch: 10 }, { wch: 14 }, { wch: 14 }, { wch: 14 }]
   const wb = window.XLSX.utils.book_new()
   window.XLSX.utils.book_append_sheet(wb, ws, 'Rentabilidad')
   window.XLSX.writeFile(wb, `Rentabilidad_Unidades_${desde}_${hasta}.xlsx`)

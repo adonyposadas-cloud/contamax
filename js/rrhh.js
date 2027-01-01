@@ -1786,7 +1786,7 @@ window.generarPlanilla = async () => {
   }
 
   // Salario partido: el faltante de ANTICIPOS que la general no alcanzó a cobrar (por el piso
-  // de L.1) se corre al complemento confidencial para cobrarlo contra el sueldo oculto. Solo
+  // de neto) se corre al complemento confidencial para cobrarlo contra el sueldo oculto. Solo
   // anticipos — la trucha y los préstamos se cobran completos en la general. Requiere que la
   // planilla GENERAL del período ya exista (se genera antes que la confidencial).
   const anticipoRecuperadoGeneral = {}
@@ -1820,7 +1820,7 @@ window.generarPlanilla = async () => {
       const empComp = { ...e, sueldo_mensual: _complemento(e), planilla_confidencial: true }
       // Faltante de anticipos no cobrado en la general = adelanto original (del auxiliar CXC)
       // − lo que la general efectivamente recuperó. Se carga aquí como anticipo y se cobra
-      // contra el sueldo oculto; si ni el oculto alcanza, el piso de L.1 difiere el resto.
+      // contra el sueldo oculto; si ni el oculto alcanza, el piso de neto difiere el resto.
       const adelOriginal = (e.cuenta_cxc && cxcPorCuenta[e.cuenta_cxc]) ? (cxcPorCuenta[e.cuenta_cxc].anticipos || 0) : 0
       const recupGeneral = anticipoRecuperadoGeneral[e.id] || 0
       const faltanteAnt = puedeCorrerFaltante ? Math.max(0, Math.round((adelOriginal - recupGeneral) * 100) / 100) : 0
@@ -2342,9 +2342,8 @@ function calcularDetalleEmpleado(emp, planillaId, overrides = {}) {
   // puede cubrir, se DIFIEREN (no se deducen este período) en orden de prioridad:
   //   anticipos → préstamo (cxc) → trucha → otras → IHSS → impuesto vecinal.
   // Lo diferido queda como saldo pendiente del empleado, para cobrarse cuando tenga sueldo.
-  // Objetivo: dejar el neto en L.1; si el devengado no alcanza ni para L.1 (ej. 0 días
-  // trabajados, devengado 0), el neto queda en el devengado (0) — nunca negativo.
-  const PISO_NETO = 1
+  // Objetivo: el neto puede quedar en 0 (sin sueldo para la quincena), nunca negativo.
+  const PISO_NETO = 0
   if (!emp.es_socio) {
     const objetivo = Math.min(PISO_NETO, Math.max(0, totalDevengado))
     const totalDed = ihssLaboral + foviifLaboral + impVecinal + trucha + otrasDeducciones + anticipos + cxc
@@ -2479,7 +2478,7 @@ function renderPlanillaTable() {
     const globalIdx = currentDetalle.indexOf(d)
     const otrosIng = (d.ajuste_sueldo || 0) + (d.vacaciones || 0) + (d.incapacidad || 0) +
                      (d.bonificaciones || 0) + (d.otros_ingresos || 0) + (d.comisiones_venta || 0)
-    const topado = (d.sueldo_neto || 0) <= 1   // neto topado al piso de L.1 → resaltar en rojo
+    const topado = (d.sueldo_neto || 0) <= 0   // neto en 0 (deducciones diferidas) → resaltar en rojo
     return `
     <tr style="${topado ? 'background:#ff000012' : ''}">
       <td>${i + 1}</td>
