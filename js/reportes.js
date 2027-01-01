@@ -1621,6 +1621,12 @@ window.initRentabilidadTaxis = async function () {
                  autocomplete="off" style="text-transform:none">
         </div>
         <button class="btn btn-gold" id="btn-rent-consultar" onclick="consultarRentabilidad()">Consultar →</button>
+        <div class="fld"><label>Mes</label>
+          <div style="display:flex;gap:6px">
+            <button class="btn btn-ghost" onclick="rentMoverMes(-1)" title="Mismas fechas, un mes atrás (si es un mes completo, el mes anterior completo)">◀ Anterior</button>
+            <button class="btn btn-ghost" onclick="rentMoverMes(1)" title="Mismas fechas, un mes adelante">Siguiente ▶</button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -1633,6 +1639,28 @@ window.initRentabilidadTaxis = async function () {
   document.getElementById('rent-buscar')?.addEventListener('input', refiltrar)
   document.getElementById('rent-prop')?.addEventListener('change', refiltrar)
   document.getElementById('rent-mod')?.addEventListener('change', refiltrar)
+}
+
+// Corre el rango un mes (como en Revisión de entregas) y vuelve a consultar. Mueve las dos
+// fechas el mismo número de meses, ajustando el día si el mes es más corto (31 → 30/28).
+// Si el rango es un mes completo (día 1 al último día), queda el mes completo de destino.
+const _rentFinDeMes = (y, m) => new Date(y, m + 1, 0).getDate()
+const _rentMoverFecha = (iso, meses, fin) => {
+  const [y, m, d] = iso.split('-').map(Number)
+  const t = new Date(y, m - 1 + meses, 1)
+  const ult = _rentFinDeMes(t.getFullYear(), t.getMonth())
+  const dia = fin ? ult : Math.min(d, ult)
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(dia).padStart(2, '0')}`
+}
+window.rentMoverMes = (meses) => {
+  const de = document.getElementById('rent-desde'), ha = document.getElementById('rent-hasta')
+  if (!de?.value || !ha?.value) { window.toast?.('Elegí primero las dos fechas', 'error'); return }
+  const [y1, m1, d1] = de.value.split('-').map(Number)
+  const [y2, m2, d2] = ha.value.split('-').map(Number)
+  const mesCompleto = d1 === 1 && y1 === y2 && m1 === m2 && d2 === _rentFinDeMes(y2, m2 - 1)
+  de.value = _rentMoverFecha(de.value, meses, false)
+  ha.value = _rentMoverFecha(ha.value, meses, mesCompleto)
+  window.consultarRentabilidad()
 }
 
 window.consultarRentabilidad = async function () {
@@ -1706,8 +1734,12 @@ window.consultarRentabilidad = async function () {
         .in('partida_id', chunk))
       if (data?.length) lineas.push(...data)
     }
-    // Solo líneas con centro de costo (excluye bancos/caja)
-    lineas = lineas.filter(l => l.centro_costo_id)
+    // Solo líneas con centro de costo (excluye bancos/caja), y nunca las de Tecnicentro:
+    // Tecnicentro no tiene carros, así que una compra suya que mencione "TAXI 1234"
+    // (ej. repuesto para inventario) no es gasto de esa unidad.
+    const { data: ccTech } = await sb.from('centros_costo').select('id').eq('codigo', 'TECH')
+    const idsTech = new Set((ccTech || []).map(c => c.id))
+    lineas = lineas.filter(l => l.centro_costo_id && !idsTech.has(l.centro_costo_id))
 
     // ── Acumular por unidad ──
     // Normalizamos la clave a solo dígitos para que coincida sin importar

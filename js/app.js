@@ -13309,7 +13309,11 @@ window.cargarDetalleUnidad = async () => {
   })
   // Solo cuentan las líneas CON centro de costo. Las de bancos/caja (contrapartida)
   // van sin centro de costo, así que quedan excluidas automáticamente.
-  partidasGastos = partidasGastos.filter(g => g.centro_costo_id)
+  // Tampoco las de Tecnicentro: no tiene carros, así que una compra suya que mencione
+  // "TAXI 1234" (repuesto para inventario) no es gasto de la unidad.
+  const { data: ccTech } = await sb.from('centros_costo').select('id').eq('codigo', 'TECH')
+  const idsTech = new Set((ccTech || []).map(c => c.id))
+  partidasGastos = partidasGastos.filter(g => g.centro_costo_id && !idsTech.has(g.centro_costo_id))
   // Quitar duplicados entre fuentes: si una partida YA vino por importación (tiene filas
   // en facturas_taxis), sus líneas de GASTO ya están contadas ahí. Mantenemos solo los
   // ingresos (ventas, cuenta 4xxx) de esa partida; los gastos se omiten para no duplicar.
